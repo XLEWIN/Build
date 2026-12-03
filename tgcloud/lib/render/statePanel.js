@@ -3,6 +3,7 @@ import { STATS, STAT_ICON, STAT_LABEL } from '../engine/constants.js';
 import { esc } from './panel.js';
 import { matchKv, noopKv } from './keyboards.js';
 import { tgSafe, tg, stripTags } from '../tg.js';
+import { logBuild } from '../core/safe.js';
 
 const clip = (x) => String(x ?? '').slice(0, 18);
 function slots(build) { return STATS.map(k => build[k] ? `${STAT_ICON[k]} ${STAT_LABEL[k]} — ${clip(build[k].card?.name)} — ${build[k].value}` : `${STAT_ICON[k]} ${STAT_LABEL[k]} — Empty`); }
@@ -38,9 +39,21 @@ async function recover(r, fallback, s) {
 }
 
 export async function sendStatePanel(s, ctx = {}) {
-  const text = caption(s), kv = kvFor(s), chatId = s.chat.id, img = s.turn?.card?.image_ref;
-  const meta = { chatId, persistRetry: ctx.persistRetry };
-  const fallback = async () => { const r = await tgSafe('sendMessage', { chat_id: chatId, text: stripTags(text).slice(0, 900), reply_markup: kv }, meta); if (r.ok) s.panel.message_id = r.result?.message_id ?? null; return r.result ?? null; };
+  const chatId = s.chat.id, meta = { chatId, persistRetry: ctx.persistRetry };
+  // never let caption/keyboard construction kill the panel; log + fallback.
+  let text = 'Match started.', kv = { inline_keyboard: [] };
+  try { text = caption(s); } catch (e) { logBuild('panel', 'caption', String(e?.message || e), { match: s.id }); }
+  try { kv = kvFor(s); } catch (e) { logBuild('panel', 'kvFor', String(e?.message || e), { match: s.id }); kv = { inline_keyboard: [] }; }
+  const img = s.turn?.card?.image_ref;
+  // send a NEW message; prefer keyboard, then retry PLAIN (no reply_markup) so the panel always appears; log failures (tgSafe otherwise swallows).
+  const sendFallback = async (withKv) => {
+    const params = { chat_id: chatId, text: stripTags(text).slice(0, 900) }; if (withKv) params.reply_markup = kv;
+    const r = await tgSafe('sendMessage', params, meta);
+    if (r.ok) { s.panel.message_id = r.result?.message_id ?? null; return r.result ?? null; }
+    logBuild('panel', 'sendMessage', r.recovery || 'other', { match: s.id, withKv });
+    return null;
+  };
+  const fallback = async () => (await sendFallback(true)) ?? (await sendFallback(false));
   if (s.panel.message_id && img) {
     const r = await recover(await tgSafe('editMessageMedia', { chat_id: chatId, message_id: s.panel.message_id, media: { type: 'photo', media: img, caption: text.slice(0, 1024) }, reply_markup: kv }, meta), fallback, s);
     if (r) return r;

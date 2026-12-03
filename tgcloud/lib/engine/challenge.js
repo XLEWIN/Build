@@ -7,7 +7,8 @@ import { activePoolVersion } from '../character/deal.js';
 
 const nowSec = () => Date.now() / 1000;
 const id = (p) => p + '-' + Math.random().toString(36).slice(2, 12);
-const newId = (p) => { try { if (typeof crypto !== 'undefined' && crypto.randomUUID) return p + '-' + crypto.randomUUID(); } catch {} return id(p); }; // B35
+// short ids so `callback_data` (`b|match|action|turn|extra`, hard-capped 64 by Telegram) is never truncated.
+const newId = (p) => { try { if (typeof crypto !== 'undefined' && crypto.randomUUID) return p + '-' + crypto.randomUUID().replace(/-/g, '').slice(0, 12); } catch {} return id(p); }; // B35
 
 async function claim(db, cid, actorId, chatId, expectedTarget) {
   const ch = await db.get(sql`SELECT * FROM build_challenges WHERE challenge_id=${cid}`);
