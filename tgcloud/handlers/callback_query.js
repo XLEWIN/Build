@@ -7,6 +7,7 @@ import { dedupeUpdate, sweepDue, apply, flush, getState, releaseLocks, rateLimit
 import { declinePvpChallenge, cancelAiConfirmation, acceptPvpChallenge, startAiMatch } from '../lib/engine/challenge.js';
 import { sendOutboxItem, sendStatePanel } from '../lib/render/statePanel.js';
 import { TERMINAL } from '../lib/engine/constants.js';
+import { policyContext } from '../lib/engine/policy.js';
 
 const answer = async (q, text, alert = false) => { try { await api.answerCallbackQuery({ callback_query_id: q.id, text, show_alert: alert }); } catch {} };
 const editTerminal = async (q, text) => { try { await api.editMessageText({ chat_id: q.message?.chat?.id, message_id: q.message?.message_id, text, reply_markup: noopKv() }); } catch {} };
@@ -16,7 +17,8 @@ export default async function (q, ctx = {}) {
   if (d.ns !== 'b') return;
   try {
     if (!await dedupeUpdate(db, ctx?.update?.update_id)) return;
-    await sweepDue(db);
+    const ctx = await policyContext(db);
+    await sweepDue(db, undefined, 5, null, ctx);
     const actor = q.from?.id ?? 0, chatId = q.message?.chat?.id ?? 0;
     const action = d.action, cid = d.match_id, turnId = d.turn_id;
     if (action === 'accept') { const r = await acceptPvpChallenge(db, cid, actor, chatId); await answer(q, r.ok ? 'Match started!' : reason(r)); if (r.ok) await afterStart(r.match_id, q); return; }
@@ -29,7 +31,7 @@ export default async function (q, ctx = {}) {
     if (!type) { await answer(q, 'Unknown action.'); return; }
     const ev = { type, actor, turnId };
     if (type === 'SELECT') ev.stat = d.extra;             // LOCK deliberately ignores callback stat (B21)
-    const r = await apply(db, cid, ev);
+    const r = await apply(db, cid, ev, undefined, ctx);
     await answer(q, r.ok ? 'OK' : reason(r), !r.ok);
     if (r.ok) {
       await flush(db, cid, async (item, s) => sendOutboxItem(s, item));

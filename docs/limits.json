@@ -3,7 +3,7 @@
   "measured_at": "2026-12-03T06:20:33.527Z",
   "note": "PHASE 1 probe. Items NOT captured are explicitly unverified — do not assume. Re-run `npx tgcloud run endpoints/probe`.",
   "typeof": { "setTimeout": "undefined", "setInterval": "undefined", "queueMicrotask": "undefined", "structuredClone": "undefined", "performance": "undefined", "crypto": "object" },
-  "crypto": { "crypto_object_present": true, "crypto_randomUUID": "UNVERIFIED — B35; probe `typeof crypto.randomUUID`; fallback 96-bit Math.random + counter", "crypto_getRandomValues": "UNVERIFIED — probe" },
+  "crypto": { "crypto_object_present": true, "crypto_randomUUID": "function (probed 2026-12-03T06:57:59Z; B35 resolved)", "crypto_getRandomValues": "function (probed; sample source getRandomValues)", "note": "seedSource()='csprng' on live tgcloud" },
   "timing": { "busy_5m_ms": 0, "now_available": "Date.now()" },
   "db": {
     "seq_100_get_ms": 198,

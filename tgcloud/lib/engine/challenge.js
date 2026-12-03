@@ -3,6 +3,7 @@ import { sql } from 'sdk/db';
 import { createMatch } from './store.js';
 import { dealDeck, randomSeed } from '../character/deal.js';
 import { PVAI } from './constants.js';
+import { activePoolVersion } from '../character/deal.js';
 
 const nowSec = () => Date.now() / 1000;
 const id = (p) => p + '-' + Math.random().toString(36).slice(2, 12);
@@ -63,7 +64,7 @@ async function startFrom(db, cid, actor, chatId, isPvP, now) {
     ? [{ id: ch.challenger_id, name: ch.challenger_name }, { id: ch.target_id, name: ch.target_name }]
     : [{ id: ch.challenger_id, name: ch.challenger_name }, { id: PVAI, name: 'Build AI — Balanced Difficulty' }];
   const created = await createMatch(db, { id: mid, type: isPvP ? 'PVP' : 'PVAI', chat: { id: ch.chat_id, type: ch.chat_type }, players,
-    seed: seedState.seed, decks: [d0, d1], now, challengeId: cid, poolVersion: 'current' });
+    seed: seedState.seed, decks: [d0, d1], now, challengeId: cid, poolVersion: await activePoolVersion(db) });
   if (!created.ok) { await db.run(sql`UPDATE build_challenges SET status='PENDING' WHERE challenge_id=${cid} AND status='ACCEPTED'`); return created; }
   await db.run(sql`UPDATE build_challenges SET match_id=${mid} WHERE challenge_id=${cid}`);
   return { ok: true, match_id: mid, state: created.state };

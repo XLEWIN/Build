@@ -1,6 +1,7 @@
 // PHASE 2 — PURE reducer + lazy deadline resolution. No sdk, no I/O, no Date.now (now is passed in).
 import { STATS, TERMINAL, AUTLOCK_LEAD, WARN1, WARN2, MAX_RESOLVE_STEPS } from './constants.js';
 import { judge } from './judge.js';
+import { aiChoose } from './ai.js';
 import { nextRand, openSlots, isComplete, bothComplete, nextEligible, deal, outbox } from './state.js';
 
 const reject = (reason) => ({ reject: reason });
@@ -53,25 +54,26 @@ function forfeit(s, loser, status, now) {
   outbox(s, 'result', { result: s.result });
 }
 
-// pure AI (Phase 2 conservative; Phase 3 replaces with DP optimal-stopping). Sees only current card, own build/passes, public opponent build.
-function aiDecision(s) {
+// PHASE 3 DP optimal-stopping AI. Sees only current card, own build/passes, opponent's public build. Never the deck/seed/future.
+export function aiDecision(s, ctx = {}) {
   const idx = s.turn.active, p = s.players[idx], card = s.turn.card;
-  const open = openSlots(p); if (!card || !open.length) return { action: 'LOCK', stat: open[0] };
-  const ranked = open.map(k => [k, card.stats[k]]).sort((a, b) => b[1] - a[1]);
-  const best = ranked[0][0];
-  if (p.passes > 0 && ranked[0][1] < 35 && nextRand(s) < 0.25) return { action: 'PASS' };
-  const r = nextRand(s), stat = r < 0.7 ? best : (ranked[1] ? (r < 0.9 ? ranked[1][0] : ranked[ranked.length - 1][0]) : best);
-  return { action: 'LOCK', stat };
+  const open = openSlots(p); if (!card || !open.length) return null;
+  if (ctx.V) return aiChoose({ V: ctx.V, card, openSlots: open, passes: p.passes, tau: ctx.tau ?? 8, rng: () => nextRand(s) });
+  // fallback (no cached policy): fresh-card expected-value greedy via a uniform mini-policy is not available; safe legal choice
+  const best = open.map(k => [k, Number(card.stats[k])]).sort((a, b) => b[1] - a[1])[0][0];
+  return { action: 'LOCK', stat: best };
 }
 
-export function reduce(s0, event, now) {
+export function reduce(s0, event, now, ctx = {}) {
   const s = s0;
   if (TERMINAL.has(s.status)) return reject('terminal');
   const typ = event?.type;
   if (typ === 'AI_STEP') {
     const idx = s.turn.active, p = s.players[idx]; if (p.kind !== 'ai') return reject('not_ai');
     if (event.turnId !== s.turn.id) return reject('stale_turn');
-    return event.decision?.action === 'PASS' ? pass(s, idx, now) : commit(s, idx, event.decision?.stat ?? s.turn.selected, 'ai', now);
+    const d = event.decision || aiDecision(s, ctx);
+    if (!d) return reject('no_ai_decision');
+    return d.action === 'PASS' ? pass(s, idx, now) : commit(s, idx, d.stat ?? s.turn.selected, 'ai', now);
   }
   const idx = idxOf(s, event?.actor);
   if (idx < 0) return reject('not_participant');
@@ -122,7 +124,7 @@ function pass(s, idx, now) {
 }
 
 // PURE lazy time resolution: absolute deadlines; no timer; bounded; deterministic; works after restart / long gap.
-export function resolveDue(s0, now) {
+export function resolveDue(s0, now, ctx = {}) {
   const s = s0;
   for (let step = 0; step < MAX_RESOLVE_STEPS; step++) {
     if (TERMINAL.has(s.status) || !s.turn?.deadline) break;
@@ -130,7 +132,7 @@ export function resolveDue(s0, now) {
     if (!s.warned.w10 && rem <= WARN1) { s.warned.w10 = true; outbox(s, 'warn', { seconds: 10 }); }
     if (!s.warned.w5 && rem <= WARN2) { s.warned.w5 = true; outbox(s, 'warn', { seconds: 5 }); }
     const p = s.players[s.turn.active];
-    if (p.kind === 'ai' && s.turn.card && rem > AUTLOCK_LEAD) { const d = aiDecision(s); if (d.action === 'PASS') pass(s, s.turn.active, now); else commit(s, s.turn.active, d.stat, 'ai', now); continue; }
+    if (p.kind === 'ai' && s.turn.card && rem > AUTLOCK_LEAD) { const d = aiDecision(s, ctx); if (d?.action === 'PASS') pass(s, s.turn.active, now); else commit(s, s.turn.active, d?.stat, 'ai', now); continue; }
     if (rem > AUTLOCK_LEAD) break;
     autoLock(s, now);
   }

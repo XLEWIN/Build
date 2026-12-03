@@ -30,7 +30,7 @@ export function judge(build1, build2, opts = {}) {
     if (w1 > w2) { winner = 1; outcome = 'WIN'; } else if (w2 > w1) { winner = 2; outcome = 'WIN'; }
   }
   return { ...base, winner, outcome, draw: winner === null && outcome === 'DRAW',
-    p1_total, p2_total, p1_average: +(p1_total / 5).toFixed(4), p2_average: +(p2_total / 5).toFixed(4),
+    p1_total, p2_total, p1_average: p1_total / 5, p2_average: p2_total / 5,   // display only; no float rounding (Phase 3)
     category_wins: { p1: per_stat.filter(s => s.category_winner === 1).length, p2: per_stat.filter(s => s.category_winner === 2).length, ties: per_stat.filter(s => s.category_winner === null).length },
     per_stat, note: 'winner from aggregate integer total, not #category wins; exact tie -> DRAW (no random tie-break); original-game tie rules unverified' };
 }

@@ -9,6 +9,7 @@ import { esc } from '../lib/render/panel.js';
 import { logBuild } from '../lib/core/safe.js';
 import { dedupeUpdate, sweepDue, rateLimit } from '../lib/engine/store.js';
 import { sweepExpired, createPvpChallenge, createAiConfirmation } from '../lib/engine/challenge.js';
+import { policyContext } from '../lib/engine/policy.js';
 
 const GROUP = new Set(['group', 'supergroup']);
 const isBuild = (t) => { const f = String(t || '').trim().split(/\s+/)[0].toLowerCase(); return f === '/build' || f.startsWith('/build@'); };
@@ -17,7 +18,7 @@ const display = (u) => u?.username ? '@' + u.username : (((u?.first_name || '') 
 export default async function (message, ctx = {}) {
   try {
     if (!await dedupeUpdate(db, ctx?.update?.update_id)) return;   // webhook redelivery -> ignore
-    await sweepExpired(db); await sweepDue(db);                    // lazy deadlines; bounded; no timer (B01/B02)
+    await sweepExpired(db); await sweepDue(db, undefined, 5, null, await policyContext(db));   // lazy deadlines; bounded; no timer (B01/B02)
     if (!message?.chat) return;
     const u = message.from; const chat = message.chat;
     if (!u || u.is_bot) return;                                     // B18: trust is_bot only, never name heuristics

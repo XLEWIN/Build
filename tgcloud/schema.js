@@ -196,7 +196,9 @@ export const playable_characters = table('playable_characters', {
   original_rarity_label: text('original_rarity_label'), evaluation_status: text('evaluation_status').default('provisional'), evaluation_version: text('evaluation_version').default('ruleset-v1.0'),
   nsfw_source: integer('nsfw_source').notNull().default(0), frozen: integer('frozen').notNull().default(1),
   source_character_id: text('source_character_id'), loaded_at: integer('loaded_at', { mode: 'timestamp' }), ruleset_version: text('ruleset_version').default('ruleset-v1.0'),
-}, (t) => ({ idx_playable_name: index('idx_playable_name').on(t.name_norm), idx_playable_rarity: index('idx_playable_rarity').on(t.rarity) }));
+  pool_version: text('pool_version').default('current'), playable: integer('playable').default(1),
+}, (t) => ({ idx_playable_name: index('idx_playable_name').on(t.name_norm), idx_playable_rarity: index('idx_playable_rarity').on(t.rarity),
+  idx_playable_pool: index('idx_playable_pool').on(t.pool_version, t.playable, t.nsfw_source) }));
 export const preload_checkpoint = table('preload_checkpoint', { key: text('key').primaryKey(), value: text('value') });
 
 

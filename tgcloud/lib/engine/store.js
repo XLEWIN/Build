@@ -6,15 +6,15 @@ import { newState, deal, outbox } from './state.js';
 
 const nowSec = () => Date.now() / 1000;
 
-export async function apply(db, matchId, event = null, now = nowSec()) {
+export async function apply(db, matchId, event = null, now = nowSec(), ctx = {}) {
   for (let i = 0; i < 6; i++) {
     const row = await db.get(sql`SELECT state_json, version FROM build_matches WHERE match_id=${matchId}`);
     if (!row) return { ok: false, reason: 'no_match' };
     if (!row.state_json) return { ok: false, reason: 'legacy_no_state' };   // pre-engine match: never crash; Phase 2 leaves it untouched
     let s = JSON.parse(row.state_json);
-    s = resolveDue(s, now);                                   // lazy deadlines FIRST
+    s = resolveDue(s, now, ctx);                              // lazy deadlines FIRST
     let out = { state: s };
-    if (event) { out = reduce(s, event, now); if (out.reject) return { ok: false, reason: out.reject }; }
+    if (event) { out = reduce(s, event, now, ctx); if (out.reject) return { ok: false, reason: out.reject }; }
     if (out.state.completedAt && !out.state.result?.sent) { /* result deliver via outbox */ }
     const u = await db.run(sql`UPDATE build_matches SET state_json=${JSON.stringify(out.state)}, status=${out.state.status},
       deadline=${out.state.turn?.deadline ?? null}, version=version+1 WHERE match_id=${matchId} AND version=${row.version}`);
@@ -58,10 +58,10 @@ export async function flush(db, matchId, send, now = nowSec()) {
 }
 
 // PHASE 2 lazy time: every event starts with a bounded sweep; no setTimeout/cron.
-export async function sweepDue(db, now = nowSec(), limit = 5, send = null) {
+export async function sweepDue(db, now = nowSec(), limit = 5, send = null, ctx = {}) {
   const rows = await db.all(sql`SELECT match_id FROM build_matches WHERE state_json IS NOT NULL AND status IN (${'SELECTING'},${'LOCKING_IN'}) AND deadline <= ${now + 3} ORDER BY deadline LIMIT ${limit}`);
   const out = [];
-  for (const r of rows) { const res = await apply(db, r.match_id, null, now); if (res.ok) { if (send) await flush(db, r.match_id, send, now); if (TERMINAL.has(res.state.status)) await releaseLocks(db, r.match_id); out.push({ match_id: r.match_id, status: res.state.status }); } }
+  for (const r of rows) { const res = await apply(db, r.match_id, null, now, ctx); if (res.ok) { if (send) await flush(db, r.match_id, send, now); if (TERMINAL.has(res.state.status)) await releaseLocks(db, r.match_id); out.push({ match_id: r.match_id, status: res.state.status }); } }
   return out;
 }
 

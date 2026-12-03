@@ -8,5 +8,6 @@
     "deploy": "tgcloud push",
     "status": "tgcloud status",
     "run": "tgcloud run"
-  }
+  },
+  "type": "module"
 }
