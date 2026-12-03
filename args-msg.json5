@@ -1,0 +1,1 @@
+{ chat: { id: 8953843780, type: 'private' }, from: { id: 8953843780, first_name: 'Owner', is_bot: false }, text: '/build', message_id: 999999 }

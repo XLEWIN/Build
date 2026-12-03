@@ -1,2 +1,29 @@
-.tgcloud/
+# deps / caches
 node_modules/
+__pycache__/
+.pytest_cache/
+**/__pycache__/
+*.pyc
+
+# logs / outputs
+*.log
+*.out
+push.log
+pa.log
+repro*.log
+*.tmp
+
+# build / db artifacts
+*.db
+*.db-wal
+*.db-shm
+
+# protected CLI state + secrets (NEVER commit; no TGCLOUD_TOKEN / Bot API token)
+.tgcloud/
+.tgcloud/remote/
+.env
+.env.*
+*.secret
+
+# legacy reference kept but not deployed
+legacy/
