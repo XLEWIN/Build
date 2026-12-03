@@ -23,8 +23,8 @@ export default async function (q, ctx = {}) {
     const action = d.action, cid = d.match_id, turnId = d.turn_id;
     const send = (params) => tgSafe('sendMessage', { chat_id: chatId, ...params }, { chatId, persistRetry });
 
-    if (action === 'accept') { const r = await acceptPvpChallenge(db, cid, actor, chatId); msg = r.ok ? 'Match started!' : reason(r); if (r.ok) await afterStart(r.match_id, q, pctx); }
-    else if (action === 'start_ai') { const r = await startAiMatch(db, cid, actor, chatId); msg = r.ok ? 'Match started!' : reason(r); if (r.ok) await afterStart(r.match_id, q, pctx); }
+    if (action === 'accept') { const r = await acceptPvpChallenge(db, cid, actor, chatId); msg = r.ok ? 'Match started!' : reason(r); if (r.ok) await tryAfterStart(r.match_id, q, pctx); }
+    else if (action === 'start_ai') { const r = await startAiMatch(db, cid, actor, chatId); msg = r.ok ? 'Match started!' : reason(r); if (r.ok) await tryAfterStart(r.match_id, q, pctx); }
     else if (action === 'decline') { const r = await declinePvpChallenge(db, cid, actor, chatId); msg = r.ok ? 'Declined.' : reason(r); if (r.ok) await tgSafe('editMessageText', { chat_id: chatId, message_id: q.message?.message_id, text: '❌ Challenge declined.', reply_markup: noopKv() }, { chatId, persistRetry }); }
     else if (action === 'cancel_ai') { const r = await cancelAiConfirmation(db, cid, actor, chatId); msg = r.ok ? 'Cancelled.' : reason(r); if (r.ok) await tgSafe('editMessageText', { chat_id: chatId, message_id: q.message?.message_id, text: '❌ Match cancelled.', reply_markup: noopKv() }, { chatId, persistRetry }); }
     else {
@@ -47,6 +47,9 @@ export default async function (q, ctx = {}) {
   } catch (e) { logBuild('callback', 'unexpected', String(e?.message || e), { match: d.match_id }); msg = 'Error. Try again.'; alert = true; }
   finally { await answerCallback(q, msg, alert); }
 }
+
+// match creation already succeeded; a panel-render/Telegram hiccup must NOT report match failure or swallow `msg`. Log it.
+async function tryAfterStart(matchId, q, pctx) { try { await afterStart(matchId, q, pctx); } catch (e) { logBuild('callback', 'afterStart', String(e?.message || e), { match: matchId }); } }
 
 async function afterStart(matchId, q, pctx) {
   const chatId = q.message?.chat?.id;

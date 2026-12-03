@@ -13,8 +13,8 @@ async function claim(db, cid, actorId, chatId, expectedTarget) {
   const ch = await db.get(sql`SELECT * FROM build_challenges WHERE challenge_id=${cid}`);
   if (!ch) return { ok: false, reason: 'no_challenge' };
   if (ch.status !== 'PENDING') return { ok: false, reason: 'not_pending', status: ch.status };
-  if (chatId !== ch.chat_id) return { ok: false, reason: 'wrong_chat' };
-  if (expectedTarget(ch, actorId) === false) return { ok: false, reason: 'not_authorized' };
+  if (Number(chatId) !== Number(ch.chat_id)) return { ok: false, reason: 'wrong_chat' };   // numeric-safe (Telegram id vs SQLite integer)
+  if (expectedTarget(ch, Number(actorId)) === false) return { ok: false, reason: 'not_authorized' };
   if (nowSec() > (ch.expires_at || 0)) { await db.run(sql`UPDATE build_challenges SET status='EXPIRED' WHERE challenge_id=${cid} AND status='PENDING'`); return { ok: false, reason: 'expired' }; }
   return { ok: true, ch };
 }
@@ -49,11 +49,11 @@ async function cancel(db, cid, status) {
   const r = await db.run(sql`UPDATE build_challenges SET status=${status}, version=version+1 WHERE challenge_id=${cid} AND status='PENDING'`);
   return (r.rowsAffected ?? 1) === 1 ? { ok: true } : { ok: false, reason: 'not_pending' };
 }
-export const declinePvpChallenge = (db, cid, actor, chatId) => claim(db, cid, actor, chatId, (ch, a) => ch.target_id === a).then(r => r.ok ? cancel(db, cid, 'DECLINED') : r);
-export const cancelAiConfirmation = (db, cid, actor, chatId) => claim(db, cid, actor, chatId, (ch, a) => ch.challenger_id === a).then(r => r.ok ? cancel(db, cid, 'CANCELLED') : r);
+export const declinePvpChallenge = (db, cid, actor, chatId) => claim(db, cid, actor, chatId, (ch, a) => Number(ch.target_id) === a).then(r => r.ok ? cancel(db, cid, 'DECLINED') : r);
+export const cancelAiConfirmation = (db, cid, actor, chatId) => claim(db, cid, actor, chatId, (ch, a) => Number(ch.challenger_id) === a).then(r => r.ok ? cancel(db, cid, 'CANCELLED') : r);
 
 async function startFrom(db, cid, actor, chatId, isPvP, now) {
-  const c = await claim(db, cid, actor, chatId, (ch, a) => isPvP ? ch.target_id === a : ch.challenger_id === a);
+  const c = await claim(db, cid, actor, chatId, (ch, a) => isPvP ? Number(ch.target_id) === a : Number(ch.challenger_id) === a);
   if (!c.ok) return c;
   const ch = c.ch;
   const upd = await db.run(sql`UPDATE build_challenges SET status='ACCEPTED', version=version+1 WHERE challenge_id=${cid} AND status='PENDING' AND expires_at>${now}`);
