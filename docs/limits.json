@@ -3,7 +3,8 @@
   "measured_at": "2026-12-03T06:20:33.527Z",
   "note": "PHASE 1 probe. Items NOT captured are explicitly unverified — do not assume. Re-run `npx tgcloud run endpoints/probe`.",
   "typeof": { "setTimeout": "undefined", "setInterval": "undefined", "queueMicrotask": "undefined", "structuredClone": "undefined", "performance": "undefined", "crypto": "object" },
-  "crypto": { "crypto_object_present": true, "crypto_randomUUID": "function (probed 2026-12-03T06:57:59Z; B35 resolved)", "crypto_getRandomValues": "function (probed; sample source getRandomValues)", "note": "seedSource()='csprng' on live tgcloud" },
+  "crypto": { "crypto_object_present": true, "crypto_randomUUID": "function (probed; B35 resolved)", "crypto_getRandomValues": "function (probed)", "crypto_subtle": "object", "crypto_hmac_sample": "true (probed 2026-12-03T07:50:27Z; HMAC-SHA-256 works live)", "note": "seedSource()='csprng' on live tgcloud" },
+  "process": { "process_available": false, "process_env": "UNDEFINED on tgcloud (probed 2026-12-03T07:50:27Z)", "note": "no process.env in isolate; read non-secret config from pool_meta/env-provided table; secrets never in source; off-platform Node schedulers have process.env" },
   "timing": { "busy_5m_ms": 0, "now_available": "Date.now()" },
   "db": {
     "seq_100_get_ms": 198,

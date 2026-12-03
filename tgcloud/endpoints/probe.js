@@ -13,7 +13,9 @@ export default async function (input = {}, ctx = {}) {
 
   const out = { ok: true, measured_at: new Date().toISOString(), typeof: {}, timing: {}, db: {}, fetch: {}, notes: [] };
   out.typeof = { setTimeout: typeof setTimeout, setInterval: typeof setInterval, crypto: typeof crypto, structuredClone: typeof structuredClone, performance: typeof performance, queueMicrotask: typeof queueMicrotask,
-    crypto_randomUUID: typeof crypto?.randomUUID, crypto_getRandomValues: typeof crypto?.getRandomValues };
+    crypto_randomUUID: typeof crypto?.randomUUID, crypto_getRandomValues: typeof crypto?.getRandomValues, crypto_subtle: typeof crypto?.subtle, process_env: typeof globalThis.process?.env };
+  try { const k = await crypto.subtle.importKey('raw', new TextEncoder().encode('s'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']); await crypto.subtle.sign('HMAC', k, new TextEncoder().encode('x')); out.crypto_hmac_sample = true; } catch (e) { out.crypto_hmac_sample = String(e?.message || e); }
+  out.process_available = typeof globalThis.process !== 'undefined';
   try { out.crypto_sample = { source: 'getRandomValues', value: crypto.getRandomValues(new Uint32Array(1))[0] >>> 0 }; } catch (e) { out.crypto_sample = { source: 'unavailable', error: String(e?.message || e) }; }
   out.timing.now = () => Date.now();
 
