@@ -21,11 +21,13 @@ export async function activePoolVersion(db) {
 
 export async function dealDeck(db, n, state, seen = new Set(), version = null) {
   const v = version ?? await activePoolVersion(db);
-  const count = Number((await db.get(sql`SELECT COUNT(*) c FROM playable_characters WHERE nsfw_source=0 AND frozen=1 AND COALESCE(pool_version,'current')=${v}`))?.c ?? 0);
+  // B06: only evaluated/reviewed/approved/seed rows are playable. raw/normalized/provisional NEVER enter a match.
+  const safe = `nsfw_source=0 AND frozen=1 AND evaluation_status IN ('evaluated','reviewed','approved','seed') AND COALESCE(pool_version,'current')='${v}'`;
+  const count = Number((await db.get(sql`SELECT COUNT(*) c FROM playable_characters WHERE ${sql.raw(safe)}`))?.c ?? 0);
   const out = [], used = new Set(seen);
   for (let tries = 0; tries < n * 4 && out.length < n && count; tries++) {
     const off = Math.floor(rnd(state) * count) % count;
-    const row = (await db.all(sql`SELECT * FROM playable_characters WHERE nsfw_source=0 AND frozen=1 AND COALESCE(pool_version,'current')=${v} LIMIT 1 OFFSET ${off}`))[0];
+    const row = (await db.all(sql`SELECT * FROM playable_characters WHERE ${sql.raw(safe)} LIMIT 1 OFFSET ${off}`))[0];
     if (!row || !valid(row)) continue;
     const key = String(row.name || '').toLowerCase();
     if (used.has(String(row.id)) || used.has(key)) continue;

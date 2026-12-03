@@ -39,7 +39,7 @@ test('rolls: CSPRNG seed source asserted; 1000 unique seeds; distinct decks; no 
   assert.equal(seedSource(), 'csprng');
   const seeds = new Set(Array.from({ length: 1000 }, () => randomSeed()));
   assert.equal(seeds.size, 1000);
-  const d = memDb(); await d.run('CREATE TABLE playable_characters(id TEXT PRIMARY KEY, name TEXT, series TEXT, rarity TEXT, strength INTEGER, speed INTEGER, abilities INTEGER, iq INTEGER, durability INTEGER, image_url TEXT, telegram_file_id TEXT, nsfw_source INTEGER DEFAULT 0, frozen INTEGER DEFAULT 1, pool_version TEXT)');
+  const d = memDb(); await d.run(`CREATE TABLE playable_characters(id TEXT PRIMARY KEY, name TEXT, series TEXT, rarity TEXT, strength INTEGER, speed INTEGER, abilities INTEGER, iq INTEGER, durability INTEGER, image_url TEXT, telegram_file_id TEXT, nsfw_source INTEGER DEFAULT 0, frozen INTEGER DEFAULT 1, pool_version TEXT, evaluation_status TEXT DEFAULT 'seed')`);
   for (let i = 0; i < 80; i++) await d.run('INSERT INTO playable_characters(id,name,series,rarity,strength,speed,abilities,iq,durability,nsfw_source,frozen,pool_version) VALUES (?,?,?,?,?,?,?,?,?,0,1,?)',
     ['c' + i, 'Char ' + i, 'S', 'COMMON', 50 + i % 30, 50 + i % 20, 60 - i % 10, 40 + i % 25, 55 + i % 15, 'current']);
   const decks = [];

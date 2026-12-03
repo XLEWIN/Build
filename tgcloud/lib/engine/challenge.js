@@ -19,7 +19,13 @@ async function claim(db, cid, actorId, chatId, expectedTarget) {
   return { ok: true, ch };
 }
 
+export async function playableCount(db) {
+  try { const r = await db.get(sql`SELECT COUNT(*) c FROM playable_characters WHERE nsfw_source=0 AND frozen=1 AND evaluation_status IN ('evaluated','reviewed','approved','seed') AND COALESCE(pool_version,'current')=${await activePoolVersion(db)}`); return Number(r?.c ?? 0); } catch { return 0; }
+}
+async function poolReady(db) { return (await playableCount(db)) >= 60; }   // MIN_POOL gate (B22)
+
 export async function createPvpChallenge(db, { chatId, chatType, challengerId, challengerName, targetId, targetName, expiry = 60, now = nowSec() }) {
+  if (!await poolReady(db)) return { ok: false, reason: 'pool_warming' };
   if (chatType !== 'group' && chatType !== 'supergroup') return { ok: false, reason: 'pvp_requires_group' };
   if (targetId == null || targetId === challengerId || targetId === PVAI) return { ok: false, reason: 'invalid_target' };
   const stale = await db.get(sql`SELECT 1 x FROM build_challenges WHERE chat_id=${chatId} AND target_id=${targetId} AND status='PENDING' AND expires_at>${now}`);
@@ -33,6 +39,7 @@ export async function createPvpChallenge(db, { chatId, chatType, challengerId, c
 }
 
 export async function createAiConfirmation(db, { chatId, chatType, playerId, playerName, expiry = 60, now = nowSec() }) {
+  if (!await poolReady(db)) return { ok: false, reason: 'pool_warming' };
   const cid = newId('ch');
   await db.run(sql`INSERT INTO build_challenges(challenge_id,chat_id,chat_type,challenger_id,challenger_name,target_id,target_name,status,created_at,expires_at,version) VALUES (${cid},${chatId},${chatType},${playerId},${playerName},NULL,'Build AI — Balanced Difficulty','PENDING',${now},${now + expiry},0)`);
   return { ok: true, challenge_id: cid, mode: 'PVAI' };

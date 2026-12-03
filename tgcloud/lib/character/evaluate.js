@@ -30,9 +30,12 @@ export function evaluateCharacter(raw, opts = {}) {
 
   const rarity = normalizeRarity(raw.rarity ?? 'COMMON');            // bot-owned; NOT original Roblox; original label separate
   const image_url = raw.image_url ?? raw.image ?? null;
-  const evaluation_status = validExisting ? (raw.evaluation_status ?? 'provisional') : 'provisional';
+  // B06 FIX: raw-only / unscored records stay NON-playable; no placeholder defaults promoted.
+  const evaluation_status = validExisting ? (raw.evaluation_status ?? 'seed') : 'normalized';
+  const eligible = !!validExisting && ['evaluated', 'reviewed', 'approved', 'seed'].includes(evaluation_status);
 
   return {
+    eligible,
     ok: !nsfw && id != null && !!name, rejected_reason: nsfw ? 'nsfw' : (id == null ? 'no_id' : (!name ? 'no_name' : null)),
     character: {
       id: String(id), name: String(name), slug: raw.slug ?? null, series: raw.series ?? null, anime: raw.series ?? raw.anime ?? null, form: raw.form ?? null,

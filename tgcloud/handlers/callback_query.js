@@ -58,7 +58,7 @@ function reason(r) {
   const m = { frozen: 'Too late — turn frozen.', stale_turn: 'Stale turn.', not_your_turn: 'Not your turn.', not_participant: 'Not a participant.',
     already_locked: 'Already locked.', no_passes: 'No passes left.', no_selection: 'Select a stat first.', already_committed: 'Already committed.',
     not_pending: 'Already answered.', not_authorized: 'Only the challenged user / initiator.', wrong_chat: 'Wrong chat.', expired: 'Challenge expired.',
-    pool_not_ready: 'Character pool is being prepared.', already_in_match: 'You have an active match.', not_overdue: 'Not overdue yet.', not_opponent: 'Only the opponent.',
+    pool_not_ready: 'Character pool is being prepared.', pool_warming: 'Character pool is being prepared. Try again shortly.', already_in_match: 'You have an active match.', not_overdue: 'Not overdue yet.', not_opponent: 'Only the opponent.',
     terminal: 'Match finished.', db_error: 'Database error. Try again.', contention: 'Busy — try again.' };
   return m[r.reason] || ('Can\'t: ' + (r.reason || 'error'));
 }

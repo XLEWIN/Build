@@ -1,0 +1,12 @@
+{
+  "note": "Small documented sanity anchors from my own research, NOT 40+ hand-verified. NOT official Roblox values. Spearman rho >= 0.8 calibration NOT performed; no LLM key configured.",
+  "ruleset_version": "ruleset-v1.0",
+  "anchors": [
+    { "name": "Saitama", "check": "strength >= 95", "source": "documented provisional seed" },
+    { "name": "Shikamaru Nara", "check": "iq > Naruto Uzumaki iq", "source": "documented provisional seed" },
+    { "name": "Roronoa Zoro", "check": "strength high, iq lower", "source": "recorded example S94/IQ66" },
+    { "name": "Gear 5 Luffy", "check": "abilities high", "source": "recorded example abilities 100" },
+    { "name": "Buggy", "check": "durability low", "source": "recorded example durability 31" },
+    { "name": "Franky", "check": "iq high", "source": "recorded example iq 82" }
+  ]
+}
