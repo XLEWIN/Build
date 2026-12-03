@@ -52,9 +52,11 @@ export default async function (q, ctx = {}) {
 async function tryAfterStart(matchId, q, pctx) { try { await afterStart(matchId, q, pctx); } catch (e) { logBuild('callback', 'afterStart', String(e?.message || e), { match: matchId }); } }
 
 async function afterStart(matchId, q, pctx) {
-  const chatId = q.message?.chat?.id;
-  await tgSafe('editMessageReplyMarkup', { chat_id: chatId, message_id: q.message?.message_id, reply_markup: noopKv() }, { chatId });
-  const s = await getState(db, matchId); if (s) await sendStatePanel(s, pctx);
+  const chatId = q.message?.chat?.id, messageId = q.message?.message_id;
+  const s = await getState(db, matchId); if (!s) return;
+  // EDIT the challenge message in place (no separate new panel message, no clear-then-send).
+  s.panel.message_id = messageId ?? s.panel.message_id ?? null; s.panel.chat_id = chatId ?? s.chat.id;
+  await sendStatePanel(s, pctx, { messageId: s.panel.message_id, chatId });
 }
 
 function reason(r) {

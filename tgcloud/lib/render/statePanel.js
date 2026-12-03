@@ -38,30 +38,41 @@ async function recover(r, fallback, s) {
   return null;   // retry_later / no_contest handled by caller
 }
 
-export async function sendStatePanel(s, ctx = {}) {
-  const chatId = s.chat.id, meta = { chatId, persistRetry: ctx.persistRetry };
+// hidden hyperlink image at the BOTTOM (above the inline keyboard; keyboard is separate `reply_markup`). Invisible anchor text. NOT sendPhoto/editMessageMedia.
+function hiddenImg(img) { return img ? `\n<a href="${esc(String(img))}">&#8205;</a>` : ''; }
+
+// EDIT-IN-PLACE panel. One message; `message_id` reused (e.g. challenge->match). `parse_mode:'HTML'`. `reply_markup` keyboard. `link_preview_options`. No new message unless there is no message to edit. Never throws; logs; plain fallback.
+export async function sendStatePanel(s, ctx = {}, opts = {}) {
+  const chatId = opts.chatId ?? s.chat.id, messageId = opts.messageId ?? s.panel.message_id ?? null;
+  const meta = { chatId, persistRetry: ctx.persistRetry };
   // never let caption/keyboard construction kill the panel; log + fallback.
   let text = 'Match started.', kv = { inline_keyboard: [] };
   try { text = caption(s); } catch (e) { logBuild('panel', 'caption', String(e?.message || e), { match: s.id }); }
   try { kv = kvFor(s); } catch (e) { logBuild('panel', 'kvFor', String(e?.message || e), { match: s.id }); kv = { inline_keyboard: [] }; }
   const img = s.turn?.card?.image_ref;
-  // send a NEW message; prefer keyboard, then retry PLAIN (no reply_markup) so the panel always appears; log failures (tgSafe otherwise swallows).
-  const sendFallback = async (withKv) => {
-    const params = { chat_id: chatId, text: stripTags(text).slice(0, 900) }; if (withKv) params.reply_markup = kv;
-    const r = await tgSafe('sendMessage', params, meta);
-    if (r.ok) { s.panel.message_id = r.result?.message_id ?? null; return r.result ?? null; }
-    logBuild('panel', 'sendMessage', r.recovery || 'other', { match: s.id, withKv });
-    return null;
-  };
-  const fallback = async () => (await sendFallback(true)) ?? (await sendFallback(false));
-  if (s.panel.message_id && img) {
-    const r = await recover(await tgSafe('editMessageMedia', { chat_id: chatId, message_id: s.panel.message_id, media: { type: 'photo', media: img, caption: text.slice(0, 1024) }, reply_markup: kv }, meta), fallback, s);
-    if (r) return r;
-  } else if (s.panel.message_id) {
-    const r = await recover(await tgSafe('editMessageText', { chat_id: chatId, message_id: s.panel.message_id, text, parse_mode: 'HTML', reply_markup: kv }, meta), fallback, s);
-    if (r) return r;
+  const body = (text + hiddenImg(img)).slice(0, 4096);
+  const preview = { is_disabled: false };                 // don't disable; let the hidden link render the image preview
+  if (messageId != null) {
+    const r = await tgSafe('editMessageText', { chat_id: chatId, message_id: messageId, text: body, parse_mode: 'HTML', reply_markup: kv, link_preview_options: preview }, meta);
+    if (r.ok || r.recovery === 'not_modified') { s.panel.message_id = messageId; return { ok: true, edited: true, message_id: messageId }; }
+    if (r.recovery === 'retry_later') return { ok: false, recovery: 'retry_later' };   // transient; caller/sweep retries
+    logBuild('panel', 'editMessageText', r.recovery || 'other', { match: s.id });
+    // fall through to re-send if the message can't be edited (resend/other) — but still prefer editing.
+    if (r.recovery !== 'resend') { /* try plain edit (no markup) before re-sending */ const p = await tgSafe('editMessageText', { chat_id: chatId, message_id: messageId, text: stripTags(body).slice(0, 4096) }, meta); if (p.ok || p.recovery === 'not_modified') { s.panel.message_id = messageId; return { ok: true, edited: true, message_id: messageId }; } }
+    return sendNew();
   }
-  return fallback();
+  return sendNew();
+
+  async function sendNew() {
+    const kvParams = { chat_id: chatId, text: body, parse_mode: 'HTML', reply_markup: kv, link_preview_options: preview };
+    const r = await tgSafe('sendMessage', kvParams, meta);
+    if (r.ok) { s.panel.message_id = r.result?.message_id ?? null; return { ok: true, edited: false, message_id: s.panel.message_id }; }
+    logBuild('panel', 'sendMessage', r.recovery || 'other', { match: s.id });
+    const plain = await tgSafe('sendMessage', { chat_id: chatId, text: stripTags(body).slice(0, 4096) }, meta);   // plain, no keyboard, no markup
+    if (plain.ok) { s.panel.message_id = plain.result?.message_id ?? null; return { ok: true, edited: false, message_id: s.panel.message_id }; }
+    logBuild('panel', 'sendMessage', plain.recovery || 'other', { match: s.id, plain: true });
+    return { ok: false, recovery: plain.recovery || 'other' };
+  }
 }
 
 export async function sendOutboxItem(s, item, ctx = {}) {
