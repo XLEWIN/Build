@@ -1,6 +1,12 @@
-// `npx tgcloud run endpoints/tickTurns '{}'`. Scheduled recovery + warnings + autolock + advance.
-// NO in-memory timer; call periodically via EXTERNAL scheduler (cron/GitHub Actions/platform scheduled invocation).
-// Safe to call repeatedly; idempotent. Honest limitation: real-time 10/5/3s require external ~1-2s cadence.
+// PHASE 2 scheduled/lazy tick. NO setTimeout; invoked by CLI/cron if available + on every handler event.
 import { api, db } from 'sdk';
-import { tickTurns } from '../lib/match/advance.js';
-export default async function () { return await tickTurns(api, db, {}); }
+import { sweepDue } from '../lib/engine/store.js';
+import { sendOutboxItem } from '../lib/render/statePanel.js';
+import { getState, flush, releaseLocks } from '../lib/engine/store.js';
+import { TERMINAL } from '../lib/engine/constants.js';
+
+export default async function (input = {}) {
+  const out = await sweepDue(db, undefined, Math.min(5, +(input.limit ?? 5)));
+  for (const r of out) { await flush(db, r.match_id, async (item, s) => sendOutboxItem(s, item)); if (TERMINAL.has(r.status)) await releaseLocks(db, r.match_id); }
+  return { swept: out.length, results: out };
+}

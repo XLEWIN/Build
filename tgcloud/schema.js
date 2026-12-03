@@ -165,7 +165,9 @@ export const build_matches = table('build_matches', {
   shown_character_ids: text('shown_character_ids').default('[]'), p1_passes: integer('p1_passes').default(2), p2_passes: integer('p2_passes').default(2),
   created_at: real('created_at'), started_at: real('started_at'), completed_at: real('completed_at'),
   final_result_json: text('final_result_json'), reward_finalized: integer('reward_finalized').default(0), version: integer('version').default(0), failure_reason: text('failure_reason'),
-});
+  // PHASE 2: authoritative single-row match state (outbox inside JSON). Old columns kept for compatibility; never dropped manually.
+  state_json: text('state_json'), pool_version: text('pool_version'), judge_version: text('judge_version'),
+}, (t) => ({ idx_bm_deadline: index('idx_bm_deadline').on(t.deadline), idx_bm_status: index('idx_bm_status').on(t.status) }));
 export const build_assignments = table('build_assignments', {
   id: integer('id').primaryKey({ autoIncrement: true }), match_id: text('match_id').notNull(), player_id: integer('player_id').notNull(),
   stat_key: text('stat_key').notNull(), character_id: text('character_id').notNull(), character_name: text('character_name'),
@@ -175,7 +177,7 @@ export const build_actions = table('build_actions', {
   id: integer('id').primaryKey({ autoIncrement: true }), match_id: text('match_id'), turn_id: text('turn_id'), actor_id: integer('actor_id'),
   action: text('action'), character_id: text('character_id'), stat_key: text('stat_key'), ts: real('ts'), outcome: text('outcome'),
 });
-export const build_active_player = table('build_active_player', { player_id: integer('player_id').primaryKey(), match_id: text('match_id').notNull() });
+export const build_active_player = table('build_active_player', { player_id: integer('player_id').primaryKey(), match_id: text('match_id').notNull(), expires_at: real('expires_at') });
 export const build_rewards = table('build_rewards', { match_id: text('match_id').primaryKey(), finalized_at: real('finalized_at'), detail_json: text('detail_json') });
 export const build_match_history = table('build_match_history', {
   match_id: text('match_id').primaryKey(), match_type: text('match_type'), chat_id: integer('chat_id'), p1_id: integer('p1_id'), p2_id: integer('p2_id'),
@@ -196,3 +198,12 @@ export const playable_characters = table('playable_characters', {
   source_character_id: text('source_character_id'), loaded_at: integer('loaded_at', { mode: 'timestamp' }), ruleset_version: text('ruleset_version').default('ruleset-v1.0'),
 }, (t) => ({ idx_playable_name: index('idx_playable_name').on(t.name_norm), idx_playable_rarity: index('idx_playable_rarity').on(t.rarity) }));
 export const preload_checkpoint = table('preload_checkpoint', { key: text('key').primaryKey(), value: text('value') });
+
+
+// ---- PHASE 2 engine support (additive; no drop) ----
+export const processed_updates = table('processed_updates', { update_id: integer('update_id').primaryKey(), ts: real('ts') });
+export const rate_limit = table('rate_limit', { key: text('key').primaryKey(), window_start: real('window_start'), n: integer('n').default(0) });
+export const ingest_state = table('ingest_state', { key: text('key').primaryKey(), value: text('value') });
+export const pool_meta = table('pool_meta', { key: text('key').primaryKey(), value: text('value') });
+export const character_ids = table('character_ids', { character_id: text('character_id').notNull(), provider: text('provider').notNull(), provider_id: text('provider_id').notNull() }, (t) => ({ uq_provider: unique('uq_provider_id').on(t.provider, t.provider_id) }));
+export const llm_outputs = table('llm_outputs', { id: integer('id').primaryKey({ autoIncrement: true }), character_id: text('character_id'), ruleset_version: text('ruleset_version'), model: text('model'), prompt_hash: text('prompt_hash'), request: text('request'), response: text('response'), valid: integer('valid'), created_at: real('created_at') });

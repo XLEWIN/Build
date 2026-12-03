@@ -1,0 +1,81 @@
+// PHASE 2 — the ONLY impure engine file. Single-row CAS; no multi-statement tx (BEGIN not authorized); outbox inside state.
+import { sql } from 'sdk/db';
+import { ACTIVE, TERMINAL } from './constants.js';
+import { resolveDue, reduce } from './reduce.js';
+import { newState, deal, outbox } from './state.js';
+
+const nowSec = () => Date.now() / 1000;
+
+export async function apply(db, matchId, event = null, now = nowSec()) {
+  for (let i = 0; i < 6; i++) {
+    const row = await db.get(sql`SELECT state_json, version FROM build_matches WHERE match_id=${matchId}`);
+    if (!row) return { ok: false, reason: 'no_match' };
+    if (!row.state_json) return { ok: false, reason: 'legacy_no_state' };   // pre-engine match: never crash; Phase 2 leaves it untouched
+    let s = JSON.parse(row.state_json);
+    s = resolveDue(s, now);                                   // lazy deadlines FIRST
+    let out = { state: s };
+    if (event) { out = reduce(s, event, now); if (out.reject) return { ok: false, reason: out.reject }; }
+    if (out.state.completedAt && !out.state.result?.sent) { /* result deliver via outbox */ }
+    const u = await db.run(sql`UPDATE build_matches SET state_json=${JSON.stringify(out.state)}, status=${out.state.status},
+      deadline=${out.state.turn?.deadline ?? null}, version=version+1 WHERE match_id=${matchId} AND version=${row.version}`);
+    if ((u.rowsAffected ?? 1) === 1) return { ok: true, state: out.state };
+  }
+  return { ok: false, reason: 'contention' };
+}
+
+export async function acquireLock(db, playerId, matchId, now = nowSec(), ttl = 1800) {
+  const r = await db.run(sql`INSERT INTO build_active_player(player_id,match_id,expires_at) VALUES (${playerId},${matchId},${now + ttl})
+    ON CONFLICT(player_id) DO UPDATE SET match_id=excluded.match_id, expires_at=excluded.expires_at WHERE build_active_player.expires_at < ${now}`);
+  return (r.rowsAffected ?? 1) === 1;
+}
+export async function releaseLocks(db, matchId) { await db.run(sql`DELETE FROM build_active_player WHERE match_id=${matchId}`); }
+
+export async function createMatch(db, opts) {
+  const now = opts.now ?? nowSec();
+  const ids = opts.players.map(p => p.id).filter(i => i !== -1);
+  for (const id of ids) if (!(await acquireLock(db, id, opts.id, now))) { await releaseLocks(db, opts.id); return { ok: false, reason: 'already_in_match' }; }
+  const s = newState({ ...opts, now });
+  deal(s, 0, now); outbox(s, 'panel', { reason: 'start' });
+  try {
+    await db.run(sql`INSERT INTO build_matches(match_id,match_type,chat_id,chat_type,p1_id,p1_name,p2_id,p2_name,status,scoring,state_json,pool_version,judge_version,deadline,created_at,started_at,version)
+      VALUES (${opts.id},${opts.type},${opts.chat.id},${opts.chat.type},${opts.players[0]?.id ?? null},${opts.players[0]?.name ?? null},
+      ${opts.players[1]?.id ?? null},${opts.players[1]?.name ?? null},${s.status},${s.scoring},${JSON.stringify(s)},${s.pool_version},${null},${s.turn.deadline},${now},${now},0)`);
+  } catch (e) { await releaseLocks(db, opts.id); return { ok: false, reason: 'db_error', error: String(e?.message || e) }; }
+  return { ok: true, id: opts.id, state: s };
+}
+
+// At-least-once outbox flush; `send` is injected (impure Telegram call). Mark sent with CAS.
+export async function flush(db, matchId, send, now = nowSec()) {
+  const row = await db.get(sql`SELECT state_json, version FROM build_matches WHERE match_id=${matchId}`); if (!row?.state_json) return { sent: 0 };
+  const s = JSON.parse(row.state_json); let sent = 0;
+  for (const item of s.outbox) {
+    if (item.sent || (item.at != null && item.at > now)) continue;
+    try { const r = await send(item, s); if (r?.message_id) item.sentMessageId = r.message_id; item.sent = true; sent++; }
+    catch (e) { item.tries = (item.tries || 0) + 1; }      // keep for later sweep
+  }
+  await db.run(sql`UPDATE build_matches SET state_json=${JSON.stringify(s)} WHERE match_id=${matchId} AND version=${row.version}`);
+  return { sent };
+}
+
+// PHASE 2 lazy time: every event starts with a bounded sweep; no setTimeout/cron.
+export async function sweepDue(db, now = nowSec(), limit = 5, send = null) {
+  const rows = await db.all(sql`SELECT match_id FROM build_matches WHERE state_json IS NOT NULL AND status IN (${'SELECTING'},${'LOCKING_IN'}) AND deadline <= ${now + 3} ORDER BY deadline LIMIT ${limit}`);
+  const out = [];
+  for (const r of rows) { const res = await apply(db, r.match_id, null, now); if (res.ok) { if (send) await flush(db, r.match_id, send, now); if (TERMINAL.has(res.state.status)) await releaseLocks(db, r.match_id); out.push({ match_id: r.match_id, status: res.state.status }); } }
+  return out;
+}
+
+export async function dedupeUpdate(db, updateId, now = nowSec()) {
+  if (updateId == null) return true;                      // CLI/manual runs have no update_id
+  const r = await db.run(sql`INSERT OR IGNORE INTO processed_updates(update_id,ts) VALUES (${updateId},${now})`);
+  return (r.rowsAffected ?? 1) === 1;                     // false = redelivery; ignore
+}
+
+export async function rateLimit(db, key, max, now = nowSec(), window = 60) {
+  const row = await db.get(sql`SELECT window_start,n FROM rate_limit WHERE key=${key}`);
+  if (!row || now - row.window_start >= window) { await db.run(sql`INSERT OR REPLACE INTO rate_limit(key,window_start,n) VALUES (${key},${now},1)`); return true; }
+  if (row.n >= max) return false;
+  await db.run(sql`UPDATE rate_limit SET n=n+1 WHERE key=${key}`); return true;
+}
+
+export async function getState(db, matchId) { const r = await db.get(sql`SELECT state_json FROM build_matches WHERE match_id=${matchId}`); return r ? JSON.parse(r.state_json) : null; }

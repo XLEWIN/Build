@@ -1,77 +1,53 @@
-// handlers/message.js — existing read-only character lookup PRESERVED + `/build` added.
-// `/build` + `/build@BotName` recognized. PvP (group reply) + PvAI. NOT Python. NOT external API. NOT silent failure.
+// PHASE 2 slim message handler: command dispatch only; private plain-text lookup; NO group auto-reply (B08);
+// dedupe update_id (B12); lazy sweep (B01/B02); no ensureReady rebuild on hot path.
 import { api, db } from 'sdk';
 import { sql } from 'sdk/db';
 import { characters } from '../schema.js';
 import { norm } from '../lib/rarity.js';
-import { recoverOverdueTurns, createPvpChallenge, createAiConfirmation, S } from '../lib/match/match.js';
 import { challengeKv } from '../lib/render/keyboards.js';
 import { esc } from '../lib/render/panel.js';
 import { logBuild } from '../lib/core/safe.js';
-import { ensureReady } from '../lib/startup.js';
+import { dedupeUpdate, sweepDue, rateLimit } from '../lib/engine/store.js';
+import { sweepExpired, createPvpChallenge, createAiConfirmation } from '../lib/engine/challenge.js';
 
 const GROUP = new Set(['group', 'supergroup']);
-function isBuildCommand(text) {
-  if (!text) return false;
-  const first = text.trim().split(/\s+/)[0].toLowerCase();
-  return first === '/build' || first.startsWith('/build@');
-}
-function userName(u) {
-  if (!u) return 'Unknown';
-  if (u.username) return '@' + u.username;
-  const n = ((u.first_name || '') + ' ' + (u.last_name || '')).trim();
-  return n || ('user' + u.id);                 // don't invent usernames
-}
+const isBuild = (t) => { const f = String(t || '').trim().split(/\s+/)[0].toLowerCase(); return f === '/build' || f.startsWith('/build@'); };
+const display = (u) => u?.username ? '@' + u.username : (((u?.first_name || '') + ' ' + (u?.last_name || '')).trim() || ('user' + u?.id));
 
-export default async function (message, ctx) {
+export default async function (message, ctx = {}) {
   try {
-    // restart/reboot/big-update READY + recover overdue (no reliance on in-memory timer; chunked; fallback; not blocking)
-    try { await ensureReady(db); } catch {}
+    if (!await dedupeUpdate(db, ctx?.update?.update_id)) return;   // webhook redelivery -> ignore
+    await sweepExpired(db); await sweepDue(db);                    // lazy deadlines; bounded; no timer (B01/B02)
+    if (!message?.chat) return;
+    const u = message.from; const chat = message.chat;
+    if (!u || u.is_bot) return;                                     // B18: trust is_bot only, never name heuristics
 
-    if (isBuildCommand(message.text)) { await handleBuild(message); return; }
-
-    // ---- preserved read-only character lookup ----
-    const chatId = message.chat.id; const text = (message.text ?? '').trim(); const n = norm(text);
-    let card = null;
-    if (n) card = await db.select().from(characters)
-      .where(sql`${characters.nsfw_source} = 0 AND ${characters.frozen} = 1 AND (${characters.name_norm} = ${n} OR ${characters.name_norm} LIKE ${'%' + n + '%'})`).limit(1).get();
-    if (card) {
-      const photo = card.telegram_file_id || card.image_url;
-      const caption = `${esc(card.display_name)}${card.form ? ' (' + esc(card.form) + ')' : ''}\nSeries: ${esc(card.series ?? '?')} | Rarity: ${esc(card.rarity)}\n` +
-        `STRENGTH ${card.strength} · SPEED ${card.speed} · ABILITIES ${card.abilities} · IQ ${card.iq} · DURABILITY ${card.durability}\n` +
-        `TOTAL ${card.total} · AVG ${card.average} · best ${card.best_stat} · flaw ${card.flaw_stat}\nrarity_score ${card.rarity_score} · ruleset v${card.ruleset_version} · needs_human_review=${card.needs_human_review}`;
-      if (photo) { try { await api.sendPhoto({ chat_id: chatId, photo, caption: caption.slice(0, 1024), parse_mode: 'HTML' }); return; } catch {} }
-      await api.sendMessage({ chat_id: chatId, text: caption, parse_mode: 'HTML' }); return;
+    if (isBuild(message.text)) {
+      if (!await rateLimit(db, 'build:u:' + u.id, 3)) { await api.sendMessage({ chat_id: chat.id, text: 'Slow down a moment.' }).catch(() => {}); return; }
+      await rateLimit(db, 'build:c:' + chat.id, 10);
+      const rt = message.reply_to_message, target = rt?.from;
+      const eligible = !!rt && !!target && !target.is_bot && target.id !== u.id && !message.sender_chat && !rt.sender_chat && !rt.is_automatic_forward;
+      if (eligible && GROUP.has(chat.type)) {
+        const r = await createPvpChallenge(db, { chatId: chat.id, chatType: chat.type, challengerId: u.id, challengerName: display(u), targetId: target.id, targetName: display(target) });
+        if (!r.ok) { await api.sendMessage({ chat_id: chat.id, text: `Can't start challenge: ${esc(r.reason)}` }).catch(() => {}); return; }
+        await api.sendMessage({ chat_id: chat.id, parse_mode: 'HTML', reply_markup: challengeKv(r.challenge_id, 'pvp'), text:
+          `⚔️ <b>ANIME BUILD CHALLENGE</b>\n\n<b>Challenger:</b> ${esc(display(u))}\n<b>Opponent:</b> ${esc(display(target))}\n\nTwo players. Five stats. One winner.\n\n<b>Waiting for the opponent's response...</b>` });
+        return;
+      }
+      if (eligible && !GROUP.has(chat.type)) { await api.sendMessage({ chat_id: chat.id, text: 'PvP challenges must be used in a group/supergroup by replying to another user.' }); return; }
+      const r = await createAiConfirmation(db, { chatId: chat.id, chatType: chat.type, playerId: u.id, playerName: display(u) });
+      if (!r.ok) { await api.sendMessage({ chat_id: chat.id, text: `Can't start match: ${esc(r.reason)}` }).catch(() => {}); return; }
+      await api.sendMessage({ chat_id: chat.id, parse_mode: 'HTML', reply_markup: challengeKv(r.challenge_id, 'pvai'), text:
+        `🤖 <b>ANIME BUILD CHALLENGE</b>\n\n<b>Player:</b> ${esc(display(u))}\n<b>Opponent:</b> Build AI — Balanced Difficulty\n\nBuild your anime team against the bot's AI opponent.\n\nComplete five stat slots, use your passes wisely and secure the higher score.` });
+      return;
     }
-    const count = await db.$count(characters, sql`${characters.nsfw_source} = 0 AND ${characters.frozen} = 1`);
-    await api.sendMessage({ chat_id: chatId, text: `BuildAnimeBot on Telegram Serverless. Frozen characters available: ${count}.` });
-  } catch (e) {
-    // never silently swallow
-    logBuild('message', 'unexpected', String(e?.message || e), { chat: message?.chat?.id });
-    try { await api.sendMessage({ chat_id: message.chat.id, text: '⚠️ Something went wrong. Please try again.' }); } catch {}
-  }
-}
 
-async function handleBuild(message) {
-  const u = message.from; const chatType = message.chat.type; const chatId = message.chat.id;
-  if (!u || u.is_bot) return;                                                         // ignore bots
-  const senderChat = message.sender_chat;                                             // anonymous admin / channel post
-  const rt = message.reply_to_message; const target = rt?.from; const rtSenderChat = rt?.sender_chat;
-  const name = userName(u);
-
-  // ---- PvP: reply in group/supergroup to another eligible user ----
-  const eligibleReply = !!rt && !!target && !target.is_bot && target.id !== u.id && !senderChat && !rtSenderChat && !rt.is_automatic_forward;
-  if (eligibleReply && GROUP.has(chatType)) {
-    const res = await createPvpChallenge(db, { chatId, chatType, challengerId: u.id, challengerName: name, targetId: target.id, targetName: userName(target) });
-    if (!res.ok) { await api.sendMessage({ chat_id: chatId, text: `Can't start challenge: ${esc(res.reason)}` }); return; }
-    const text = `⚔️ <b>ANIME BUILD CHALLENGE</b>\n\n<b>Challenger:</b> ${esc(name)}\n<b>Opponent:</b> ${esc(userName(target))}\n\nTwo players. Five stats. One winner.\n\nBuild your anime characters, assign every stat and prove whose team is stronger.\n\n<b>Waiting for the opponent's response...</b>`;
-    await api.sendMessage({ chat_id: chatId, text, parse_mode: 'HTML', reply_markup: challengeKv(res.challenge_id, 'pvp') }); return;
-  }
-  if (eligibleReply && !GROUP.has(chatType)) { await api.sendMessage({ chat_id: chatId, text: 'PvP challenges must be used in a group/supergroup by replying to another user.' }); return; }
-
-  // ---- PvAI: no eligible reply; works in private + groups ----
-  const res = await createAiConfirmation(db, { chatId, chatType, playerId: u.id, playerName: name });
-  if (!res.ok) { await api.sendMessage({ chat_id: chatId, text: `Can't start match: ${esc(res.reason)}` }); return; }
-  const text = `🤖 <b>ANIME BUILD CHALLENGE</b>\n\n<b>Player:</b> ${esc(name)}\n<b>Opponent:</b> Build AI — Balanced Difficulty\n\nBuild your anime team against the bot's AI opponent.\n\nComplete five stat slots, use your passes wisely and secure the higher score.`;
-  await api.sendMessage({ chat_id: chatId, text, parse_mode: 'HTML', reply_markup: challengeKv(res.challenge_id, 'pvai') });
+    // NO auto-replies in groups. Private chat plain text = read-only character lookup.
+    if (chat.type !== 'private' || !String(message.text || '').trim()) return;
+    const n = norm(message.text);
+    const card = await db.get(sql`SELECT * FROM characters WHERE nsfw_source=0 AND frozen=1 AND (name_norm=${n} OR name_norm LIKE ${'%' + n + '%'})`).catch(() => null);
+    if (card) { await api.sendMessage({ chat_id: chat.id, parse_mode: 'HTML', text:
+      `${esc(card.display_name)} | ${esc(card.rarity)}\nS${card.strength} Sp${card.speed} A${card.abilities} IQ${card.iq} D${card.durability} | avg ${card.average}` }); return; }
+    await api.sendMessage({ chat_id: chat.id, text: 'No character found.' });
+  } catch (e) { logBuild('message', 'unexpected', String(e?.message || e), { chat: message?.chat?.id }); }
 }
