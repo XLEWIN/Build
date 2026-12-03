@@ -15,6 +15,9 @@ export async function apply(db, matchId, event = null, now = nowSec(), ctx = {})
     s = resolveDue(s, now, ctx);                              // lazy deadlines FIRST
     let out = { state: s };
     if (event) { out = reduce(s, event, now, ctx); if (out.reject) return { ok: false, reason: out.reject }; }
+    // resolveDue runs BEFORE reduce (and reduce can create a new turn, incl. an AI turn); re-run AFTER too
+    // so an AI turn (and any newly-due instant) is processed in the SAME apply, not waiting for a button/sweep. No extra user click.
+    out.state = resolveDue(out.state, now, ctx);
     if (out.state.completedAt && !out.state.result?.sent) { /* result deliver via outbox */ }
     const u = await db.run(sql`UPDATE build_matches SET state_json=${JSON.stringify(out.state)}, status=${out.state.status},
       deadline=${out.state.turn?.deadline ?? null}, version=version+1 WHERE match_id=${matchId} AND version=${row.version}`);
