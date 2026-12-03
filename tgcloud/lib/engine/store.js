@@ -18,7 +18,12 @@ export async function apply(db, matchId, event = null, now = nowSec(), ctx = {})
     if (out.state.completedAt && !out.state.result?.sent) { /* result deliver via outbox */ }
     const u = await db.run(sql`UPDATE build_matches SET state_json=${JSON.stringify(out.state)}, status=${out.state.status},
       deadline=${out.state.turn?.deadline ?? null}, version=version+1 WHERE match_id=${matchId} AND version=${row.version}`);
-    if ((u.rowsAffected ?? 1) === 1) return { ok: true, state: out.state };
+    if ((u.rowsAffected ?? 1) === 1) {
+      // single source of truth: a match that reached TERMINAL always frees its players' locks,
+      // regardless of which caller applied it (callback / sweep / tickTurns / channel_post / direct apply).
+      if (TERMINAL.has(out.state.status)) { try { await releaseLocks(db, matchId); } catch {} }
+      return { ok: true, state: out.state };
+    }
   }
   return { ok: false, reason: 'contention' };
 }
@@ -30,10 +35,19 @@ export async function acquireLock(db, playerId, matchId, now = nowSec(), ttl = 1
 }
 export async function releaseLocks(db, matchId) { await db.run(sql`DELETE FROM build_active_player WHERE match_id=${matchId}`); }
 
+// Self-heal: drop locks for THIS player that can no longer block a real active match —
+// expired locks, or locks pointing at a match that already reached TERMINAL (or is unknown).
+// Never removes a lock for a match that is still SELECTING/LOCKING_IN. Single statement; no tx.
+export async function clearStaleLocks(db, playerId, now = nowSec()) {
+  try {
+    await db.run(sql`DELETE FROM build_active_player WHERE player_id=${playerId} AND (expires_at < ${now} OR match_id IN (SELECT match_id FROM build_matches WHERE match_id IS NOT NULL AND status NOT IN (${'SELECTING'},${'LOCKING_IN'})))`);
+  } catch {}
+}
+
 export async function createMatch(db, opts) {
   const now = opts.now ?? nowSec();
   const ids = opts.players.map(p => p.id).filter(i => i !== -1);
-  for (const id of ids) if (!(await acquireLock(db, id, opts.id, now))) { await releaseLocks(db, opts.id); return { ok: false, reason: 'already_in_match' }; }
+  for (const id of ids) { await clearStaleLocks(db, id, now); if (!(await acquireLock(db, id, opts.id, now))) { await releaseLocks(db, opts.id); return { ok: false, reason: 'already_in_match' }; } }
   const s = newState({ ...opts, now });
   deal(s, 0, now); outbox(s, 'panel', { reason: 'start' });
   try {
