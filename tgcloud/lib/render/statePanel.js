@@ -1,51 +1,61 @@
-// PHASE 2 panel from the authoritative state doc. BOTH teams visible; no raw current-stat dump; escaped; image/text fallback.
-import { api } from 'sdk';
+// PHASE 4 — caption budget + escape-after-truncation + BotApiError recovery + no raw URLs in text.
 import { STATS, STAT_ICON, STAT_LABEL } from '../engine/constants.js';
 import { esc } from './panel.js';
 import { matchKv, noopKv } from './keyboards.js';
+import { tgSafe, tg, stripTags } from '../tg.js';
 
-function slots(build) { return STATS.map(k => build[k] ? `${STAT_ICON[k]} ${STAT_LABEL[k]} — ${esc(build[k].card?.name || '?')} — <b>${build[k].value}</b>` : `${STAT_ICON[k]} ${STAT_LABEL[k]} — Empty`); }
+const clip = (x) => String(x ?? '').slice(0, 18);
+function slots(build) { return STATS.map(k => build[k] ? `${STAT_ICON[k]} ${STAT_LABEL[k]} — ${clip(build[k].card?.name)} — ${build[k].value}` : `${STAT_ICON[k]} ${STAT_LABEL[k]} — Empty`); }
 
-export function caption(s, activeName, note = '') {
-  const cur = s.turn.card;
-  const mine = s.players.find(p => p.id === activeName?.id) || s.players[s.turn.active];
-  const lines = ['⚔️ <b>ANIME BUILD BATTLE</b>', ''];
-  if (cur) lines.push(`<b>Current Character:</b> ${esc(cur.name)}`, `<b>Rarity:</b> ${esc(cur.rarity)}`);
-  lines.push(`<b>Current Turn:</b> ${esc(mine.name)}${mine.kind === 'ai' ? ' 🤖' : ''}`,
-    `<b>Remaining Passes:</b> ${mine.passes}`, '', `<b>YOUR BUILD — ${esc(mine.name)}</b>`, ...slots(mine.build), '');
-  for (const p of s.players) if (p !== mine) lines.push(`<b>OTHER TEAM — ${esc(p.name)}</b> (passes ${p.passes})`, ...slots(p.build), '');
-  lines.push(s.turn.deadline ? `⏳ Locks at ${new Date(s.turn.deadline * 1000).toISOString().slice(11, 19)} UTC` : '');
+// raw plain text first (<=900), THEN escape; no markup tags to break; externally sourced names clipped.
+export function caption(s) {
+  const cur = s.turn?.card;
+  const mine = s.players?.[s.turn?.active] || s.players?.[0] || {};
+  const lines = ['⚔️ ANIME BUILD BATTLE', ''];
+  if (cur) lines.push(`Current Character: ${clip(cur.name)}`, `Rarity: ${String(cur.rarity ?? 'COMMON').slice(0, 18)}`);
+  lines.push(`Current Turn: ${clip(mine.name)}${mine.kind === 'ai' ? ' 🤖' : ''}`, `Remaining Passes: ${mine.passes ?? 0}`, '', `YOUR BUILD — ${clip(mine.name)}`, ...slots(mine.build || {}), '');
+  for (const p of (s.players || [])) if (p !== mine) lines.push(`OTHER TEAM — ${clip(p.name)} (passes ${p.passes})`, ...slots(p.build || {}), '');
+  if (s.turn?.deadline) lines.push(`⏳ Locks at ${new Date(s.turn.deadline * 1000).toISOString().slice(11, 19)} UTC`);
   if (s.confirmResign != null) lines.push('🏳 Resign confirmation pending.');
-  if (s.turn.selected) lines.push(`Selected: ${STAT_ICON[s.turn.selected]} ${STAT_LABEL[s.turn.selected]} (tap Lock In)`);
-  if (note) lines.push(esc(note));
-  return lines.filter(Boolean).join('\n');
+  if (s.turn?.selected) lines.push(`Selected: ${STAT_ICON[s.turn.selected]} ${STAT_LABEL[s.turn.selected]} (tap Lock In)`);
+  return esc(lines.join('\n').slice(0, 900));
 }
 
 export function kvFor(s) {
   const p = s.players[s.turn.active];
-  const open = STATS.filter(k => !p.build[k]);
-  const kv = matchKv(s.id, s.turn.id || 'x', open, s.turn.selected, p.passes);
+  const kv = matchKv(s.id, s.turn.id || 'x', STATS.filter(k => !p.build[k]), s.turn.selected, p.passes);
   if (p.kind === 'human') kv.inline_keyboard.push([{ text: '⏱ Claim timeout', callback_data: `b|${s.id}|claim|${s.turn.id}` }]);
   return kv;
 }
 
-export async function sendStatePanel(s, note = '') {
-  const text = caption(s, s.players[s.turn.active], note); const kv = kvFor(s);
-  const img = s.turn.card?.image_ref; const chatId = s.panel.chat_id || s.chat.id;
-  try {
-    if (s.panel.message_id && img) return await api.editMessageMedia({ chat_id: chatId, message_id: s.panel.message_id, media: { type: 'photo', media: img, caption: text.slice(0, 1024), parse_mode: 'HTML' }, reply_markup: kv });
-    if (s.panel.message_id) return await api.editMessageText({ chat_id: chatId, message_id: s.panel.message_id, text, parse_mode: 'HTML', reply_markup: kv });
-  } catch {}
-  // benign "not modified" or media constraints -> keep single authoritative panel; send replacement once
-  try { const r = await api.sendMessage({ chat_id: chatId, text, parse_mode: 'HTML', reply_markup: kv }); s.panel.message_id = r?.message_id ?? null; s.panel.kind = 'text'; return r; }
-  catch (e) { const r = await api.sendMessage({ chat_id: chatId, text: text.replace(/<[^>]+>/g, ''), reply_markup: kv }).catch(() => null); s.panel.message_id = r?.message_id ?? null; return r; }
+async function recover(r, fallback, s) {
+  if (r.ok) return r.result ?? null;
+  if (r.recovery === 'not_modified') return null;
+  if (r.recovery === 'no_contest') { s.blocked = true; return null; }
+  if (r.recovery === 'strip_entities') { try { return await tg('editMessageText', r.params); } catch { return null; } }
+  if (r.recovery === 'text_fallback' || r.recovery === 'resend' || r.recovery === 'other') return fallback();
+  return null;   // retry_later / no_contest handled by caller
 }
 
-export async function sendOutboxItem(s, item) {
-  if (item.kind === 'panel') return sendStatePanel(s, item.payload?.reason ? '' : '');
-  if (item.kind === 'warn') return api.sendMessage({ chat_id: s.chat.id, text: `⏳ ${esc(s.players[s.turn.active]?.name || 'Player')}, ${item.payload.seconds} seconds left to choose your stat!`, parse_mode: 'HTML' });
-  if (item.kind === 'result') { const r = s.result; return api.sendMessage({ chat_id: s.chat.id, parse_mode: 'HTML', text:
-    `🏆 <b>BUILD BATTLE RESULTS</b>\n<b>Outcome:</b> ${esc(r.outcome)}\n<b>Winner:</b> ${r.winner == null ? 'DRAW' : esc(s.players[r.winner - 1]?.name || '?')}\n` +
-    `<b>Totals:</b> ${r.p1_total ?? '—'} – ${r.p2_total ?? '—'}${r.reason ? `\nReason: ${esc(r.reason)}` : ''}` }); }
+export async function sendStatePanel(s, ctx = {}) {
+  const text = caption(s), kv = kvFor(s), chatId = s.chat.id, img = s.turn?.card?.image_ref;
+  const meta = { chatId, persistRetry: ctx.persistRetry };
+  const fallback = async () => { const r = await tgSafe('sendMessage', { chat_id: chatId, text: stripTags(text).slice(0, 900), reply_markup: kv }, meta); if (r.ok) s.panel.message_id = r.result?.message_id ?? null; return r.result ?? null; };
+  if (s.panel.message_id && img) {
+    const r = await recover(await tgSafe('editMessageMedia', { chat_id: chatId, message_id: s.panel.message_id, media: { type: 'photo', media: img, caption: text.slice(0, 1024) }, reply_markup: kv }, meta), fallback, s);
+    if (r) return r;
+  } else if (s.panel.message_id) {
+    const r = await recover(await tgSafe('editMessageText', { chat_id: chatId, message_id: s.panel.message_id, text, parse_mode: 'HTML', reply_markup: kv }, meta), fallback, s);
+    if (r) return r;
+  }
+  return fallback();
+}
+
+export async function sendOutboxItem(s, item, ctx = {}) {
+  const meta = { chatId: s.chat.id, persistRetry: ctx.persistRetry };
+  if (item.kind === 'panel') return sendStatePanel(s, ctx);
+  if (item.kind === 'warn') { const r = await tgSafe('sendMessage', { chat_id: s.chat.id, text: `⏳ ${clip(s.players[s.turn.active]?.name || 'Player')}, ${item.payload.seconds} seconds left to choose your stat!` }, meta); if (!r.ok && r.recovery === 'no_contest') s.blocked = true; return r.ok ? r.result : null; }
+  if (item.kind === 'result') { const r = s.result || {}; const out = await tgSafe('sendMessage', { chat_id: s.chat.id, text:
+    `🏆 BUILD BATTLE RESULTS\nOutcome: ${r.outcome || '—'}\nWinner: ${r.winner == null ? 'DRAW' : clip(s.players[r.winner - 1]?.name || '?')}\nTotals: ${r.p1_total ?? '—'} – ${r.p2_total ?? '—'}` }, meta); if (!out.ok && out.recovery === 'no_contest') s.blocked = true; return out.ok ? out.result : null; }
   return null;
 }

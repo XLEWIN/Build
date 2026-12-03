@@ -1,5 +1,4 @@
-// Phase-0 test harness. Maps `sdk`/`sdk/db` to node:sqlite in-memory. sql tagged-template -> `?` + params.
-// Mimics tgcloud: raw `sql`, `sql.raw`, async run/get/all/values `{rowsAffected,lastInsertRowid,rows}`, BAN explicit BEGIN/COMMIT/ROLLBACK ("not authorized"). Fake `api`.
+// Phase-0+ harness: map `sdk`/`sdk/db` to node:sqlite; fake `api` with injectable BotApiError classes.
 import { DatabaseSync } from 'node:sqlite';
 
 export function makeSql() {
@@ -9,8 +8,8 @@ export function makeSql() {
       text += strings[i];
       if (i < vals.length) {
         const v = vals[i];
-        if (v && typeof v === 'object' && '__raw' in v) text += v.__raw;                 // sql.raw
-        else if (v && typeof v === 'object' && 'sql' in v) { text += v.sql; params.push(...(v.params || [])); }  // nested
+        if (v && typeof v === 'object' && '__raw' in v) text += v.__raw;
+        else if (v && typeof v === 'object' && 'sql' in v) { text += v.sql; params.push(...(v.params || [])); }
         else if (v && typeof v === 'object' && 'text' in v) { text += v.text; params.push(...(v.params || [])); }
         else { text += '?'; params.push(v === undefined ? null : v); }
       }
@@ -27,22 +26,30 @@ export function wrapDb(conn) {
   const prep = (q) => typeof q === 'string' ? { sql: q, params: [] } : q;
   return {
     raw: conn,
-    async run(query, params2) { const { sql: s, params } = prep(query); const p = params2 || params; if (BANNED.test(s)) throw new Error('not authorized'); const r = conn.prepare(s).run(...p); return { rowsAffected: r.changes, lastInsertRowid: Number(r.lastInsertRowid), rows: [] }; },
+    async run(query, params2) { const { sql: s, params } = prep(query); const p = params2 || params; if (BANNED.test(s)) throw Object.assign(new Error('not authorized'), { code: 400, description: 'not authorized' }); const r = conn.prepare(s).run(...p); return { rowsAffected: r.changes, lastInsertRowid: Number(r.lastInsertRowid), rows: [] }; },
     async get(query, params2) { const { sql: s, params } = prep(query); return conn.prepare(s).get(...(params2 || params)) ?? null; },
     async all(query, params2) { const { sql: s, params } = prep(query); return conn.prepare(s).all(...(params2 || params)); },
     async values(query, params2) { const { sql: s, params } = prep(query); return conn.prepare(s).all(...(params2 || params)).map(o => Object.values(o)); },
   };
 }
-
 export function memDb() { const c = new DatabaseSync(':memory:'); c.exec('PRAGMA foreign_keys=OFF;'); return wrapDb(c); }
 
-export function fakeApi() {
-  const calls = [];
-  return { calls, api: new Proxy({}, { get: (_t, method) => async (params) => { calls.push({ method, params }); return { message_id: calls.length, chat: { id: params?.chat_id } }; } }) };
-}
+// --- fake sdk.api ---
+let errors = [], calls = [];
+export function __setApiErrors(list) { errors = list.slice(); }
+export function __getApiCalls() { return calls; }
+export function __resetApi() { errors = []; calls = []; }
+export const api = new Proxy({}, { get: (_t, method) => async (params) => {
+  calls.push({ method, params });
+  const e = errors.shift();
+  if (e) throw Object.assign(new Error(e.description || 'BotApiError'), { code: e.code, description: e.description, parameters: e.parameters });
+  return { message_id: calls.length, chat: { id: params?.chat_id } };
+} });
 
-// `node --import` registration
-export async function register() {
-  const { register: reg } = await import('node:module');
-  // not strictly required if tests import shim explicitly
-}
+// --- mutable sdk.db for handler tests ---
+let currentDb = null;
+export function __setDb(d) { currentDb = d; }
+export const db = new Proxy({}, { get: (_t, k) => (...a) => {
+  if (!currentDb) throw new Error('db not set');
+  return currentDb[k](...a);
+} });

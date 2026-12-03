@@ -68,6 +68,10 @@ export function reduce(s0, event, now, ctx = {}) {
   const s = s0;
   if (TERMINAL.has(s.status)) return reject('terminal');
   const typ = event?.type;
+  if (typ === 'BLOCKED') {
+    s.result = { judge_version: 'judge-v1.0-phase2', outcome: 'NO_CONTEST', winner: null, draw: false, reason: 'telegram_blocked', per_stat: [], p1_total: null, p2_total: null };
+    s.status = 'NO_CONTEST'; s.completedAt = now; s.turn.card = null; s.outbox = []; return { state: s };
+  }
   if (typ === 'AI_STEP') {
     const idx = s.turn.active, p = s.players[idx]; if (p.kind !== 'ai') return reject('not_ai');
     if (event.turnId !== s.turn.id) return reject('stale_turn');

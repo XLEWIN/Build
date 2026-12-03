@@ -205,6 +205,7 @@ export const preload_checkpoint = table('preload_checkpoint', { key: text('key')
 // ---- PHASE 2 engine support (additive; no drop) ----
 export const processed_updates = table('processed_updates', { update_id: integer('update_id').primaryKey(), ts: real('ts') });
 export const rate_limit = table('rate_limit', { key: text('key').primaryKey(), window_start: real('window_start'), n: integer('n').default(0) });
+export const tg_retry = table('tg_retry', { chat_id: integer('chat_id').primaryKey(), retry_after: real('retry_after') });
 export const ingest_state = table('ingest_state', { key: text('key').primaryKey(), value: text('value') });
 export const pool_meta = table('pool_meta', { key: text('key').primaryKey(), value: text('value') });
 export const character_ids = table('character_ids', { character_id: text('character_id').notNull(), provider: text('provider').notNull(), provider_id: text('provider_id').notNull() }, (t) => ({ uq_provider: unique('uq_provider_id').on(t.provider, t.provider_id) }));

@@ -1,7 +1,7 @@
 // Live panel: BOTH teams visible; current char+rarity; turn incl. bot; no raw current-stat dump in reply; escaped; photo+kbd; fallback.
 import { sql } from 'sdk/db';
 import { STATS, STAT_ICON, STAT_LABEL } from './keyboards.js';
-export function esc(s) { return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+export function esc(s) { return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
 
 function buildMap(assignments, pid) { const m = {}; for (const a of assignments) if (a.player_id === pid) m[a.stat_key] = a; return m; }
 function renderSlots(mine, iconLead = '') {

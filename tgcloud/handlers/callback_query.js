@@ -1,49 +1,57 @@
-﻿// PHASE 2 slim callback handler. Every action -> `apply` (CAS) + outbox flush; actor/turn/status validated in pure reducer.
-import { api, db } from 'sdk';
+﻿// PHASE 4 slim callback handler: answerCallbackQuery once in finally; tgSafe I/O; outbox; CAS; no silent swallow.
+import { db } from 'sdk';
 import { parseCb, noopKv } from '../lib/render/keyboards.js';
 import { esc } from '../lib/render/panel.js';
 import { logBuild } from '../lib/core/safe.js';
-import { dedupeUpdate, sweepDue, apply, flush, getState, releaseLocks, rateLimit } from '../lib/engine/store.js';
+import { tgSafe, answerCallback, stripTags } from '../lib/tg.js';
+import { dedupeUpdate, sweepDue, apply, flush, getState, releaseLocks, setTgRetry, getTgRetry } from '../lib/engine/store.js';
 import { declinePvpChallenge, cancelAiConfirmation, acceptPvpChallenge, startAiMatch } from '../lib/engine/challenge.js';
 import { sendOutboxItem, sendStatePanel } from '../lib/render/statePanel.js';
 import { TERMINAL } from '../lib/engine/constants.js';
 import { policyContext } from '../lib/engine/policy.js';
 
-const answer = async (q, text, alert = false) => { try { await api.answerCallbackQuery({ callback_query_id: q.id, text, show_alert: alert }); } catch {} };
-const editTerminal = async (q, text) => { try { await api.editMessageText({ chat_id: q.message?.chat?.id, message_id: q.message?.message_id, text, reply_markup: noopKv() }); } catch {} };
-
 export default async function (q, ctx = {}) {
   const d = parseCb(q.data || '');
   if (d.ns !== 'b') return;
+  let msg = 'OK', alert = false;
   try {
     if (!await dedupeUpdate(db, ctx?.update?.update_id)) return;
-    const ctx = await policyContext(db);
-    await sweepDue(db, undefined, 5, null, ctx);
+    const persistRetry = (chatId, until) => setTgRetry(db, chatId, until);
+    const pctx = { ...(await policyContext(db)), persistRetry };
+    await sweepDue(db, undefined, 5, null, pctx);
     const actor = q.from?.id ?? 0, chatId = q.message?.chat?.id ?? 0;
     const action = d.action, cid = d.match_id, turnId = d.turn_id;
-    if (action === 'accept') { const r = await acceptPvpChallenge(db, cid, actor, chatId); await answer(q, r.ok ? 'Match started!' : reason(r)); if (r.ok) await afterStart(r.match_id, q); return; }
-    if (action === 'start_ai') { const r = await startAiMatch(db, cid, actor, chatId); await answer(q, r.ok ? 'Match started!' : reason(r)); if (r.ok) await afterStart(r.match_id, q); return; }
-    if (action === 'decline') { const r = await declinePvpChallenge(db, cid, actor, chatId); await answer(q, r.ok ? 'Declined.' : reason(r)); if (r.ok) await editTerminal(q, '❌ Challenge declined.'); return; }
-    if (action === 'cancel_ai') { const r = await cancelAiConfirmation(db, cid, actor, chatId); await answer(q, r.ok ? 'Cancelled.' : reason(r)); if (r.ok) await editTerminal(q, '❌ Match cancelled.'); return; }
+    const send = (params) => tgSafe('sendMessage', { chat_id: chatId, ...params }, { chatId, persistRetry });
 
-    const map = { select: 'SELECT', lock: 'LOCK', pass: 'PASS', resign: 'RESIGN_ASK', resign_confirm: 'RESIGN', resign_cancel: 'RESIGN_CANCEL', claim: 'CLAIM_TIMEOUT' };
-    const type = map[action];
-    if (!type) { await answer(q, 'Unknown action.'); return; }
-    const ev = { type, actor, turnId };
-    if (type === 'SELECT') ev.stat = d.extra;             // LOCK deliberately ignores callback stat (B21)
-    const r = await apply(db, cid, ev, undefined, ctx);
-    await answer(q, r.ok ? 'OK' : reason(r), !r.ok);
-    if (r.ok) {
-      await flush(db, cid, async (item, s) => sendOutboxItem(s, item));
-      const s = await getState(db, cid);
-      if (s && TERMINAL.has(s.status)) await releaseLocks(db, cid);
+    if (action === 'accept') { const r = await acceptPvpChallenge(db, cid, actor, chatId); msg = r.ok ? 'Match started!' : reason(r); if (r.ok) await afterStart(r.match_id, q, pctx); }
+    else if (action === 'start_ai') { const r = await startAiMatch(db, cid, actor, chatId); msg = r.ok ? 'Match started!' : reason(r); if (r.ok) await afterStart(r.match_id, q, pctx); }
+    else if (action === 'decline') { const r = await declinePvpChallenge(db, cid, actor, chatId); msg = r.ok ? 'Declined.' : reason(r); if (r.ok) await tgSafe('editMessageText', { chat_id: chatId, message_id: q.message?.message_id, text: '❌ Challenge declined.', reply_markup: noopKv() }, { chatId, persistRetry }); }
+    else if (action === 'cancel_ai') { const r = await cancelAiConfirmation(db, cid, actor, chatId); msg = r.ok ? 'Cancelled.' : reason(r); if (r.ok) await tgSafe('editMessageText', { chat_id: chatId, message_id: q.message?.message_id, text: '❌ Match cancelled.', reply_markup: noopKv() }, { chatId, persistRetry }); }
+    else {
+      const map = { select: 'SELECT', lock: 'LOCK', pass: 'PASS', resign: 'RESIGN_ASK', resign_confirm: 'RESIGN', resign_cancel: 'RESIGN_CANCEL', claim: 'CLAIM_TIMEOUT' };
+      const type = map[action];
+      if (!type) msg = 'Unknown action.';
+      else {
+        const ev = { type, actor, turnId }; if (type === 'SELECT') ev.stat = d.extra;   // B21: LOCK ignores callback stat
+        const r = await apply(db, cid, ev, undefined, pctx);
+        msg = r.ok ? 'OK' : reason(r); alert = !r.ok;
+        if (r.ok) {
+          const sent = await flush(db, cid, async (item, s, c) => sendOutboxItem(s, item, c), undefined, pctx);
+          if (sent.sent) await setTgRetry(db, chatId, 0);
+          if (sent.blocked) { await apply(db, cid, { type: 'BLOCKED' }, Date.now() / 1000, pctx); await releaseLocks(db, cid); }
+          const s = await getState(db, cid);
+          if (s && TERMINAL.has(s.status)) await releaseLocks(db, cid);
+        }
+      }
     }
-  } catch (e) { logBuild('callback', 'unexpected', String(e?.message || e), { match: d.match_id }); await answer(q, 'Error. Try again.'); }
+  } catch (e) { logBuild('callback', 'unexpected', String(e?.message || e), { match: d.match_id }); msg = 'Error. Try again.'; alert = true; }
+  finally { await answerCallback(q, msg, alert); }
 }
 
-async function afterStart(matchId, q) {
-  try { await api.editMessageReplyMarkup({ chat_id: q.message?.chat?.id, message_id: q.message?.message_id, reply_markup: noopKv() }); } catch {}
-  const s = await getState(db, matchId); if (s) await sendStatePanel(s);
+async function afterStart(matchId, q, pctx) {
+  const chatId = q.message?.chat?.id;
+  await tgSafe('editMessageReplyMarkup', { chat_id: chatId, message_id: q.message?.message_id, reply_markup: noopKv() }, { chatId });
+  const s = await getState(db, matchId); if (s) await sendStatePanel(s, pctx);
 }
 
 function reason(r) {

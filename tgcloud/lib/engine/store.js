@@ -45,17 +45,23 @@ export async function createMatch(db, opts) {
 }
 
 // At-least-once outbox flush; `send` is injected (impure Telegram call). Mark sent with CAS.
-export async function flush(db, matchId, send, now = nowSec()) {
+export async function flush(db, matchId, send, now = nowSec(), ctx = {}) {
   const row = await db.get(sql`SELECT state_json, version FROM build_matches WHERE match_id=${matchId}`); if (!row?.state_json) return { sent: 0 };
   const s = JSON.parse(row.state_json); let sent = 0;
+  const pending = s.outbox.filter(i => !i.sent && (i.at == null || i.at <= now));
+  const panels = pending.filter(i => i.kind === 'panel');
+  for (const p of panels.slice(0, -1)) p.sent = true;      // coalesce: only latest panel state is sent (<=1 edit/s per panel)
   for (const item of s.outbox) {
     if (item.sent || (item.at != null && item.at > now)) continue;
-    try { const r = await send(item, s); if (r?.message_id) item.sentMessageId = r.message_id; item.sent = true; sent++; }
+    try { const r = await send(item, s, ctx); if (r?.message_id) item.sentMessageId = r.message_id; item.sent = true; sent++; }
     catch (e) { item.tries = (item.tries || 0) + 1; }      // keep for later sweep
   }
   await db.run(sql`UPDATE build_matches SET state_json=${JSON.stringify(s)} WHERE match_id=${matchId} AND version=${row.version}`);
-  return { sent };
+  return { sent, blocked: !!s.blocked };
 }
+
+export async function setTgRetry(db, chatId, until) { try { await db.run(sql`INSERT OR REPLACE INTO tg_retry(chat_id,retry_after) VALUES (${chatId},${until})`); } catch {} }
+export async function getTgRetry(db, chatId) { try { return Number((await db.get(sql`SELECT retry_after FROM tg_retry WHERE chat_id=${chatId}`))?.retry_after ?? 0); } catch { return 0; } }
 
 // PHASE 2 lazy time: every event starts with a bounded sweep; no setTimeout/cron.
 export async function sweepDue(db, now = nowSec(), limit = 5, send = null, ctx = {}) {

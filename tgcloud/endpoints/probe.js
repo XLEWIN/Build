@@ -1,10 +1,12 @@
 // PHASE 1 PROBE. `npx tgcloud run endpoints/probe '{}'`. Returns measured limits; admin via CLI. No secrets.
 import { db, fetch } from 'sdk';
+import { requireAdmin } from '../lib/auth.js';
 import { sql } from 'sdk/db';
 
 const ADMIN = []; // numeric ids; CLI path allowed; NOT exposed publicly
 
 export default async function (input = {}, ctx = {}) {
+  const _auth = requireAdmin(ctx); if (!_auth.ok) return { ok: false, reason: 'not_admin' };
   // admin check (B28): CLI --ctx/admin token path; block public Mini App calls to internals
   const caller = ctx?.initData?.user?.id;
   if (caller != null && !ADMIN.includes(caller)) return { ok: false, reason: 'not_admin' };

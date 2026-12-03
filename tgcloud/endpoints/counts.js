@@ -1,9 +1,11 @@
 // `npx tgcloud run endpoints/counts '{}'`. NOT exposed unless called from a verified Mini App (initData 401).
 import { db } from 'sdk';
+import { requireAdmin } from '../lib/auth.js';
 import { sql } from 'sdk/db';
 import { characters, character_raw, anime, character_anime, raw_source_cache } from '../schema.js';
 
-export default async function () {
+export default async function (input = {}, ctx = {}) {
+  const _auth = requireAdmin(ctx); if (!_auth.ok) return { ok: false, reason: 'not_admin' };
   return {
     characters_scored: await db.$count(characters),
     characters_scored_non_nsfw: await db.$count(characters, sql`${characters.nsfw_source} = 0`),

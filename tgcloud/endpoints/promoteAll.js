@@ -1,9 +1,11 @@
 // `npx tgcloud run endpoints/promoteAll`. CHUNKED rebuild -> `playable_characters`. `full===false&&table` one chunk; else loop `promoteSourceChunk`. No silent 500.
 import { db } from 'sdk';
+import { requireAdmin } from '../lib/auth.js';
 import { sql } from 'sdk/db';
 import { promoteSourceChunk } from '../lib/character/promote-all.js';
 
-export default async function (input = {}) {
+export default async function (input = {}, ctx = {}) {
+  const _auth = requireAdmin(ctx); if (!_auth.ok) return { ok: false, reason: 'not_admin' };
   try { return await impl(input); } catch (e) { return { ok: false, reason: 'error', error: String(e?.message || e) }; }
 }
 
