@@ -1,4 +1,4 @@
-// BuildAnimeBot — rarity + power scaling (MASTER_PROMPT v1.0; pure code, NOT the LLM).
+﻿// BuildAnimeBot â€” rarity + power scaling (MASTER_PROMPT v1.0; pure code, NOT the LLM).
 // Your bot's OWN ruleset. NOT original-game data. Original game only has LEGENDARY/MYTHICAL labels.
 export const RULESET = '1.0';
 export const TIERS = ['COMMON', 'UNCOMMON', 'RARE', 'EPIC', 'LEGENDARY', 'MYTHICAL'];
@@ -64,15 +64,13 @@ export function applyGuardrails(tier, { fame_score, power_score, significance_sc
 export function enforceQuotas(rows, key = 'rarity') { // rows: [{rarity_score, rarity, nsfw_source?}]
   const usable = rows.filter(r => !r.nsfw_source); const N = usable.length || 1;
   const cap = (tier) => tier === 'MYTHICAL' ? Math.max(1, Math.floor(N * QUOTA[tier])) : Math.floor(N * QUOTA[tier]);
-  for (const tier of TIERS) {
+  // top-down (MYTHICAL -> UNCOMMON) so demotions cascade into already-processed lower tiers (B26 fix)
+  for (let ti = TIERS.length - 1; ti > 0; ti--) {
+    const tier = TIERS[ti];
     const members = usable.filter(r => r[key] === tier).sort((a, b) => a.rarity_score - b.rarity_score);
-    let over = members.length - cap(tier);
-    for (let i = 0; over > 0 && i < members.length; i++, over--) {
-      const idx = TIERS.indexOf(members[i][key]); if (idx > 0) { members[i][key] = TIERS[idx - 1]; members[i]._demoted = true; }
-    }
+    for (let i = 0; members.length - i > cap(tier); i++) { members[i][key] = TIERS[ti - 1]; members[i]._demoted = true; }
   }
-  const myth = usable.filter(r => r[key] === 'MYTHICAL').sort((a, b) => b.rarity_score - a.rarity_score);
-  myth.slice(cap('MYTHICAL')).forEach(r => { r[key] = 'LEGENDARY'; r._demoted = true; });
+  // mythical cap already handled top-down; no separate extra pass needed
   return rows;
 }
 
@@ -83,3 +81,4 @@ export const slugify = (s) => norm(s).replace(/\s+/g, '-');
 
 // keep original-game rarity label SEPARATE; never map automatically to bot tier
 export const ORIGINAL_LABELS = ['LEGENDARY', 'MYTHICAL'];
+

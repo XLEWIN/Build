@@ -1,0 +1,41 @@
+{
+  "source": "endpoints/probe run on live tgcloud + reading core.telegram.org/bots/serverless + bundled docs/tgcloud-sdk.md + logs/ERRORS.md",
+  "measured_at": "2026-12-03T06:20:33.527Z",
+  "note": "PHASE 1 probe. Items NOT captured are explicitly unverified — do not assume. Re-run `npx tgcloud run endpoints/probe`.",
+  "typeof": { "setTimeout": "undefined", "setInterval": "undefined", "queueMicrotask": "undefined", "structuredClone": "undefined", "performance": "undefined", "crypto": "object" },
+  "crypto": { "crypto_object_present": true, "crypto_randomUUID": "UNVERIFIED — B35; probe `typeof crypto.randomUUID`; fallback 96-bit Math.random + counter", "crypto_getRandomValues": "UNVERIFIED — probe" },
+  "timing": { "busy_5m_ms": 0, "now_available": "Date.now()" },
+  "db": {
+    "seq_100_get_ms": 198,
+    "multi_200_insert": "json_each",
+    "multi_200_insert_ms": 14,
+    "json_each": true,
+    "approx_max_rows_per_statement": "not cleanly captured (json_each path works); treat conservative chunk <=100 rows/statement; master probes in Phase 1",
+    "window_functions": true,
+    "percent_rank": true,
+    "sqlite_version": "UNVERIFIED in this capture; percent_rank observed working (needs SQLite>=3.25)",
+    "foreign_keys": "off (no FKs)",
+    "explicit_begin_commit_rollback": "NOT authorized — 'Failed to prepare query [23] not authorized' (logs/ERRORS.md). No multi-statement transactions.",
+    "raw_sql_unconverted": true
+  },
+  "fetch": { "anilist_rtt_ms": 145, "status": 200, "max_response_mb": 30, "supports_sdk_fetch": true, "supports_streaming": true },
+  "per_invocation": {
+    "cpu_time_budget_ms": "UNVERIFIED — keep invocations small; master suggests binary-search; NOT probed non-destructively",
+    "handler_timeout_ms": "UNVERIFIED (>10s/>30s not probed); keep <2s; chunk",
+    "subrequest_limit": "UNVERIFIED",
+    "db_size_cap": "UNVERIFIED"
+  },
+  "stateless": { "memory_between_invocations": false, "no_global_cache_relied_on": true, "no_setTimeout_persistent": true },
+  "endpoints": { "verified_initData_or_cli_token": true, "ADMIN_IDS": "implement lib/auth.js; CLI --ctx allowed", "unknown_names_rejected": true },
+  "heartbeat_channel_post": "UNVERIFIED probe — private channel + second bot + handlers/channel_post.js; NOT confirmed",
+  "anilist": {
+    "rate_limit_per_min_nominal": 90, "rate_limit_currently_degraded_per_min": 30, "retry_after_429": true, "one_minute_lockout_when_exceeded": true,
+    "paged_fetch_until_hasNextPage": true, "pagination_depth_limit": "docs silent / UNVERIFIED", "multi_provider": "Jikan/Kitsu fallback documented; NOT implemented in isolate (B31)"
+  },
+  "telegram": { "webhook_redelivery": true, "processed_update_dedupe": "needed (B12)", "approx_per_chat_1msg_per_sec": true, "approx_20_per_min_per_group": true, "429_retry_after": true },
+  "notes": [
+    "setTimeout/setInterval/queueMicrotask/structuredClone/performance UNDEFINED on tgcloud; crypto object present.",
+    "Use absolute persisted deadlines + lazy sweep + external scheduler; never rely on in-memory timer.",
+    "no explicit BEGIN/COMMIT; single-statement CAS; no FKs; raw SQL unconverted (parse JSON once in repository)."
+  ]
+}
