@@ -1,7 +1,7 @@
 ﻿// BuildAnimeBot â€” Telegram Serverless (tgcloud) schema. SQLite-backed; NO foreign keys (PRAGMA off).
 // Mirrors GAME-LOGIC / FINAL-REPORT / MASTER_PROMPT v1.0. totals computed in code.
 // Deploying schema never migrates; run `npx tgcloud push` then `npx tgcloud migrate`.
-import { table, integer, real, text, index, unique } from 'sdk/db';
+import { table, integer, real, text, index, unique, uniqueIndex } from 'sdk/db';
 
 const TIERS = ['COMMON', 'UNCOMMON', 'RARE', 'EPIC', 'LEGENDARY', 'MYTHICAL']; // doc only
 
@@ -88,7 +88,7 @@ export const anime = table('anime', {
 export const character_raw = table('character_raw', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   anilist_id: integer('anilist_id').unique(),
-  mal_id: integer('mal_id'),
+  mal_id: integer('mal_id'), kitsu_id: text('kitsu_id'),
   name_norm: text('name_norm'),
   name_full: text('name_full'),
   name_native: text('name_native'),
@@ -96,7 +96,7 @@ export const character_raw = table('character_raw', {
   favourites: integer('favourites'),
   gender: text('gender'),
   age: text('age'),
-  description: text('description'),
+  description: text('description'), description_hash: text('description_hash'), injection_suspected: integer('injection_suspected').default(0),
   nsfw_source: integer('nsfw_source').default(0),
   role_main: integer('role_main').default(0),
   popularity_percentile: real('popularity_percentile'),
@@ -111,7 +111,8 @@ export const character_anime = table('character_anime', {
   character_raw_id: integer('character_raw_id').notNull(),
   anime_id: integer('anime_id').notNull(),
   character_role: text('character_role'),
-}, (t) => ({ idx_ca_c: index('idx_ca_c').on(t.character_raw_id), idx_ca_a: index('idx_ca_a').on(t.anime_id) }));
+}, (t) => ({ idx_ca_c: index('idx_ca_c').on(t.character_raw_id), idx_ca_a: index('idx_ca_a').on(t.anime_id),
+  uq_ca: uniqueIndex('uq_ca').on(t.character_raw_id, t.anime_id) }));
 
 export const raw_source_cache = table('raw_source_cache', {
   id: integer('id').primaryKey({ autoIncrement: true }),
@@ -119,7 +120,7 @@ export const raw_source_cache = table('raw_source_cache', {
   query_or_id: text('query_or_id').notNull(),
   payload_json: text('payload_json'),
   fetched_at: integer('fetched_at', { mode: 'timestamp' }),
-});
+}, (t) => ({ idx_cache_at: index('idx_cache_at').on(t.fetched_at) }));
 
 export const review_queue = table('review_queue', {
   id: integer('id').primaryKey({ autoIncrement: true }),

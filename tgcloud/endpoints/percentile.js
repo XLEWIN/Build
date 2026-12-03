@@ -1,5 +1,8 @@
-// `npx tgcloud run endpoints/percentile '{}'` — recompute percentile across full pool.
-import { percentile } from '../lib/import-all.js';
+// `npx tgcloud run endpoints/percentile '{}'` — percent_rank window update (one statement, bounded). Admin-only.
+import { db } from 'sdk';
 import { requireAdmin } from '../lib/auth.js';
+import { percentileChunk } from '../lib/ingest/driver.js';
 export default async function (input = {}, ctx = {}) {
-  const _auth = requireAdmin(ctx); if (!_auth.ok) return { ok: false, reason: 'not_admin' }; return await percentile(); }
+  if (!requireAdmin(ctx).ok) return { ok: false, reason: 'not_admin' };
+  return await percentileChunk(db, input);
+}

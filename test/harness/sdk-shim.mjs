@@ -46,6 +46,8 @@ export const api = new Proxy({}, { get: (_t, method) => async (params) => {
   return { message_id: calls.length, chat: { id: params?.chat_id } };
 } });
 
+export const fetch = async () => { throw new Error('inject doFetch in tests'); };
+
 // --- mutable sdk.db for handler tests ---
 let currentDb = null;
 export function __setDb(d) { currentDb = d; }
