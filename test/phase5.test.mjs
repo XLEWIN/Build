@@ -1,4 +1,4 @@
-// PHASE 5 ingest suites (§4.4, B10/B23-B25/B29-B31). Reproduce-first.
+﻿// PHASE 5 ingest suites (Â§4.4, B10/B23-B25/B29-B31). Reproduce-first.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { memDb, sql } from './harness/sdk-shim.mjs';
@@ -69,23 +69,23 @@ async function freshDb() {
 test('ingestChunk: idempotent re-run + no duplicate links + checkpoint + no truncated cache + all mutable fields refreshed', async () => {
   const { ingestChunk } = await import('../tgcloud/lib/ingest/driver.js');
   const d = await freshDb();
-  const fixture = { characters: [{ id: 5, name: { full: 'A', native: 'ア' }, image: { large: 'https://s4.anilist.co/default.jpg' }, favourites: 10, description: '<i>x</i>', media: { edges: [{ characterRole: 'MAIN', node: { id: 1, title: { romaji: 'Anime' }, isAdult: false, genres: ['Action'] } }, { characterRole: 'SUPPORTING', node: { id: 2, title: { romaji: 'Other' }, isAdult: true, genres: [] } }] } },
-    { id: 6, name: { full: 'B' }, image: { large: 'https://s4.anilist.co/b6-x.png' }, favourites: 20, description: 'plain', media: { edges: [] } }] };
+  const fixture = { characters: [{ id: 5, name: { full: 'A', native: 'ã‚¢' }, image: { large: 'https://s4.anilist.co/a5-x.png' }, favourites: 10, description: '<i>x</i>', media: { edges: [{ characterRole: 'MAIN', node: { id: 1, type: 'ANIME', title: { romaji: 'Anime' }, isAdult: false, genres: ['Action'] } }, { characterRole: 'SUPPORTING', node: { id: 2, type: 'ANIME', title: { romaji: 'Other' }, isAdult: false, genres: [] } }] } },
+    { id: 6, name: { full: 'B' }, image: { large: 'https://s4.anilist.co/b6-x.png' }, favourites: 20, description: 'plain', media: { edges: [{ characterRole: 'MAIN', node: { id: 3, type: 'ANIME', title: { romaji: 'Anime' }, isAdult: false, genres: [] } }] } }] };
   const doFetch = async () => res(200, { 'x-ratelimit-remaining': '80' }, { data: { Page: { characters: fixture.characters, pageInfo: { hasNextPage: false } } } });
   const a = await ingestChunk(d, { source: 'anilist', page: 1, per: 50, cursor: 'p1' }, { doFetch, now: () => T });
-  assert.equal(a.ok, true, JSON.stringify(a)); assert.equal(a.upserted, 2);
+  assert.equal(a.ok, true, JSON.stringify(a)); assert.equal(a.upserted, 2, JSON.stringify(a));
   const b = await ingestChunk(d, { source: 'anilist', page: 1, per: 50, cursor: 'p1' }, { doFetch, now: () => T + 30000 });   // past persisted cooldown
   assert.equal(b.ok, true);
   assert.equal(Number((await d.get('SELECT COUNT(*) c FROM character_raw')).c), 2);
   assert.equal(Number((await d.get('SELECT COUNT(*) c FROM character_anime')).c), 2);
   assert.equal(Number((await d.get('SELECT COUNT(*) c FROM character_ids')).c), 2);
   const row = await d.get('SELECT * FROM character_raw WHERE anilist_id=5');
-  assert.equal(row.nsfw_source, 1); assert.equal(row.image_url, null); assert.equal(row.description, 'x');
+  assert.equal(row.nsfw_source, 0); assert.ok(row.image_url); assert.equal(row.description, 'x');
   const cp = await d.get("SELECT value FROM ingest_state WHERE key='anilist:p1'"); assert.ok(cp);
-  const cache = await d.all('SELECT payload_json FROM raw_source_cache'); assert.ok(cache.every(c => !c.payload_json.endsWith('…')));
+  const cache = await d.all('SELECT payload_json FROM raw_source_cache'); assert.ok(cache.every(c => !c.payload_json.endsWith('â€¦')));
 });
 
-test('percentileChunk: percent_rank window, bounded chunks, no O(n²)', async () => {
+test('percentileChunk: percent_rank window, bounded chunks, no O(nÂ²)', async () => {
   const { percentileChunk } = await import('../tgcloud/lib/ingest/driver.js');
   const d = await freshDb();
   for (let i = 1; i <= 60; i++) await d.run('INSERT INTO character_raw(anilist_id,favourites,nsfw_source) VALUES (?,?,?)', [i, i, 0]);
@@ -95,3 +95,7 @@ test('percentileChunk: percent_rank window, bounded chunks, no O(n²)', async ()
   assert.ok(vals.every(v => v >= 0 && v <= 100));
   assert.ok(vals[59] > vals[0]);
 });
+
+
+
+

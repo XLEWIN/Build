@@ -8,27 +8,27 @@ import { db, fetch } from 'sdk';
 import { sql } from 'sdk/db';
 import { anime, character_raw, character_anime, raw_source_cache } from '../schema.js';
 import { norm } from './rarity.js';
+import { anilistCall } from './ingest/anilist.js';
+import { isDefaultImage, nsfwFromMedia } from './ingest/safety.js';
 
 const ANILIST = 'https://graphql.anilist.co';
 const PER = 50;
 // NOTE: tgcloud V8 isolate has NO setTimeout/timers; rely on sequential awaits + AniList 429 retry-after; chunk pages small.
 
-async function anilist(query, variables, tries = 4) {
-  for (let i = 0; i < tries; i++) {
-    const res = await fetch(ANILIST, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query, variables }) });
-    if (res.status === 429) { continue; }   // no timers on platform; small chunks + AniList retry-after
-    if (!res.ok) { if (i === tries - 1) return null; continue; }   // no timer; immediate retry
-    return await res.json();
-  }
-  return null;
+// one hardened path: Retry-After on 429; bounded backoff; no blind `continue`. 
+const _st = { next_allowed_at: 0, fails: 0, lastPage: null };
+async function anilist(query, variables) {
+  const r = await anilistCall((url, opts) => fetch(url, opts), query, variables, _st, Date.now);
+  if (!r.ok) { console.error('import-all anilist failed', r.reason, r.status ?? '', r.wait_ms ?? ''); return null; }
+  return { data: r.data, __end: r.status === 400 };   // caller treats 400 page>lastPage graceful
 }
 
-const MEDIA_Q = `query($p:Int,$per:Int){Page(page:$p,perPage:$per){pageInfo{total hasNextPage}
+const MEDIA_Q = `query($p:Int,$per:Int){Page(page:$p,perPage:$per){pageInfo{total hasNextPage lastPage}
   media(type:ANIME,sort:POPULARITY_DESC){id idMal title{romaji english native} format type averageScore
   popularity favourites isAdult seasonYear source siteUrl coverImage{large extraLarge} bannerImage}}}`;
-const CHAR_Q = `query($p:Int,$per:Int){Page(page:$p,perPage:$per){pageInfo{total hasNextPage}
-  characters(sort:FAVOURITES_DESC){id name{full native} image{large} favourites gender age description(asHtml:false) siteUrl
-  media(sort:POPULARITY_DESC,perPage:5){edges{characterRole node{id idMal type isAdult title{romaji english native}
+const CHAR_Q = `query($p:Int,$per:Int){Page(page:$p,perPage:$per){pageInfo{total hasNextPage lastPage}
+  characters(sort:FAVOURITES_DESC){id name{full native alternative} image{large} favourites gender age description(asHtml:false) siteUrl
+  media(type:ANIME,sort:POPULARITY_DESC,perPage:1){edges{characterRole node{id idMal type isAdult title{romaji english native}
     averageScore popularity favourites format source seasonYear siteUrl coverImage{large extraLarge} bannerImage}}}}}}`;
 
 async function upsertAnime(n, adultHint = false) {
@@ -64,29 +64,42 @@ export default async function importAll(input = {}) {
     return { mode, startPage, pages, upserted, skippedNsfw };
   }
 
+  let lastPage = null;
   for (let p = startPage; p < startPage + pages; p++) {
+    if (lastPage != null && p > lastPage) break;                                 // known AniList page-N+1-400 quirk; never fatal
     const j = await anilist(CHAR_Q, { p, per });
-    const page = j?.data?.Page; if (!page) break;
+    const page = j?.data?.Page; if (!page) break;                                 // incl. graceful 400 page>lastPage
+    if (Number.isInteger(page.pageInfo?.lastPage)) lastPage = page.pageInfo.lastPage;
     for (const c of page.characters || []) {
       const edges = c.media?.edges ?? [];
-      const adult = edges.some(e => e?.node?.isAdult === true); if (adult) skippedNsfw++;
-      const roleMain = edges.some(e => (e?.characterRole || '').toUpperCase() === 'MAIN') ? 1 : 0;
+      const adult = nsfwFromMedia(edges); if (adult) { skippedNsfw++; continue; } // skip adult entirely
+      const animeEdges = edges.filter(e => !e?.node || String(e.node.type || 'ANIME').toUpperCase() === 'ANIME').slice(0, 1);
+      if (animeEdges.length === 0) continue;                                      // skip no ANIME media
+      const image = isDefaultImage(c.image?.large) ? null : ((c.image?.large ?? '').trim() || null);
+      if (!image) continue;                                                       // skip no real image / placeholder
+      const roleMain = animeEdges.some(e => (e?.characterRole || '').toUpperCase() === 'MAIN') ? 1 : 0;
+      const nameFull = ((c.name?.full ?? '').trim()) || null; if (!nameFull) continue;
       await db.insert(character_raw).values({
-        anilist_id: c.id, mal_id: null, name_norm: norm(c.name?.full), name_full: c.name?.full ?? null, name_native: c.name?.native ?? null,
-        image_url: c.image?.large ?? null, favourites: c.favourites ?? null, gender: c.gender ?? null, age: c.age ?? null,
-        description: (c.description ?? '').slice(0, 4000), nsfw_source: adult ? 1 : 0, role_main: roleMain,
+        anilist_id: c.id, mal_id: null, name_norm: norm(nameFull), name_full: nameFull, name_native: ((c.name?.native ?? '').trim()) || null,
+        image_url: image, favourites: c.favourites ?? null, gender: c.gender ?? null, age: c.age ?? null,
+        description: (c.description ?? '').slice(0, 4000), nsfw_source: 0, role_main: roleMain,
         raw_json: JSON.stringify(c).slice(0, 8000), source_api: 'anilist',
       }).onConflictDoUpdate({ target: character_raw.anilist_id, set: { favourites: c.favourites ?? null } }).run();
       const raw = await db.select({ id: character_raw.id }).from(character_raw).where(sql`${character_raw.anilist_id} = ${c.id}`).get();
       const rawId = raw?.id ?? null;
-      for (const e of edges) { const aid = await upsertAnime(e?.node, adult); if (aid && rawId) await db.insert(character_anime).values({ character_raw_id: rawId, anime_id: aid, character_role: e?.characterRole ?? null }).run(); }
+      for (const e of animeEdges) {
+        const aid = await upsertAnime(e?.node, false);
+        if (aid && rawId) {   // idempotent + unique-guarded; no duplicate links on re-run
+          await db.run(sql`INSERT INTO character_anime(character_raw_id, anime_id, character_role) SELECT ${rawId}, ${aid}, ${e?.characterRole ?? null} WHERE NOT EXISTS (SELECT 1 FROM character_anime x WHERE x.character_raw_id=${rawId} AND x.anime_id=${aid})`);
+        }
+      }
       upserted++;
     }
     await db.insert(raw_source_cache).values({ source: 'anilist', query_or_id: 'char-page-' + p, payload_json: JSON.stringify(page).slice(0, 90000), fetched_at: new Date() }).run();
-    if (!page.pageInfo?.hasNextPage) break;
-    // no timer; chunked + sequential instead
+    const hasNextPage = lastPage != null ? p < lastPage : !!page.pageInfo?.hasNextPage;
+    if (!hasNextPage) break;
   }
-  return { mode, startPage, pages, upserted, skippedNsfw, note: 'raw only; run percentile + scoring stage separately; AniList ~5000 cap' };
+  return { mode, startPage, pages, upserted, skippedNsfw, note: 'raw only; run percentile + scoring stage separately; AniList ~5000 cap; lastPage + 400 guard' };
 }
 
 // run AFTER raw import to recompute popularity percentile across FULL pool: `npx tgcloud run lib/percentile`

@@ -51,7 +51,7 @@ export async function sendStatePanel(s, ctx = {}, opts = {}) {
   try { kv = kvFor(s); } catch (e) { logBuild('panel', 'kvFor', String(e?.message || e), { match: s.id }); kv = { inline_keyboard: [] }; }
   const img = s.turn?.card?.image_ref;
   const body = (text + hiddenImg(img)).slice(0, 4096);
-  const preview = { is_disabled: false };                 // don't disable; let the hidden link render the image preview
+  const preview = img ? { is_disabled: false, url: img, prefer_large_media: true, prefer_small_media: false, show_above_text: true } : { is_disabled: false };
   if (messageId != null) {
     const r = await tgSafe('editMessageText', { chat_id: chatId, message_id: messageId, text: body, parse_mode: 'HTML', reply_markup: kv, link_preview_options: preview }, meta);
     if (r.ok || r.recovery === 'not_modified') { s.panel.message_id = messageId; return { ok: true, edited: true, message_id: messageId }; }
