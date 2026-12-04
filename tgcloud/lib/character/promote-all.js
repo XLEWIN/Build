@@ -6,6 +6,7 @@ import { tableExists } from '../core/db.js';
 import { publishPool, activeVersion } from '../pool/publish.js';
 import { isPoolEligible } from '../pool/eligibility.js';
 import { STATS } from '../engine/constants.js';
+import { QUOTA, TIERS } from '../rarity.js';
 
 const clamp100 = (n) => Math.max(0, Math.min(100, Math.round(Number(n) || 0)));
 const mod100 = (n) => ((Math.round(Number(n) || 0) % 100) + 100) % 100;
@@ -30,6 +31,12 @@ function stableId(raw = {}) {
   const s = String(raw.name ?? raw.display_name ?? raw.name_full ?? ''); let h = 0;
   for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
   return h;
+}
+export function fameScore(raw = {}, animePopularity = 0) {   // same deterministic inputs as statVariation; no Math.random
+  const rank = favouritesRank(raw);
+  const mainRole = Number(raw.role_main ?? raw.roleMain ?? 0) === 1 ? 1 : 0;
+  const animePop = logScore(animePopularity ?? raw.anime_popularity ?? raw.animePopularity ?? raw.anime?.popularity ?? raw.popularity ?? raw.popularity_percentile ?? raw.power_score ?? 0, 100000);
+  return rank + mainRole + animePop + stableId(raw);          // favourites rank + main/side + ANIME popularity + stable id tie-break
 }
 export function statVariation(raw = {}, baseStats = {}, animePopularity = 0) {
   const rank = favouritesRank(raw);                         // favourites rank 0..100
@@ -63,11 +70,13 @@ async function animePopularityFor(db, table, row) {
 async function upsertPlayable(db, c) {
   await db.run(sql`INSERT OR REPLACE INTO playable_characters(
     id,name,name_norm,anime,series,form,image_url,telegram_file_id,rarity,strength,speed,abilities,iq,durability,total,average,best_stat,flaw_stat,
-    anilist_id,jikan_mal_id,kitsu_id,source_quality,original_rarity_label,evaluation_status,evaluation_version,nsfw_source,frozen,source_character_id,loaded_at,ruleset_version)
+    anilist_id,jikan_mal_id,kitsu_id,source_quality,original_rarity_label,evaluation_status,evaluation_version,nsfw_source,frozen,source_character_id,loaded_at,ruleset_version,
+    rarity_score,fame_score,popularity_percentile)
     VALUES (${c.id},${c.name},${c.name.toLowerCase()},${c.anime ?? null},${c.series ?? null},${c.form ?? null},${c.image_url ?? null},${c.telegram_file_id ?? null},${c.rarity},
     ${c.stats.strength},${c.stats.speed},${c.stats.abilities},${c.stats.iq},${c.stats.durability},${c.total},${c.average},${c.best_stat ?? null},${c.flaw_stat ?? null},
     ${c.anilist_id ?? null},${c.jikan_mal_id ?? null},${c.kitsu_id ?? null},${JSON.stringify(c.source_quality ?? {})},${c.original_rarity_label ?? null},
-    'seed',${c.evaluation_version ?? 'ruleset-v1.0'},0,1,${c.id},${Date.now()},${c.evaluation_version ?? 'ruleset-v1.0'})`);
+    'seed',${c.evaluation_version ?? 'ruleset-v1.0'},0,1,${c.id},${Date.now()},${c.evaluation_version ?? 'ruleset-v1.0'},
+    ${Number.isFinite(Number(c.rarity_score)) ? Number(c.rarity_score) : null},${Number.isFinite(Number(c.fame_score)) ? Number(c.fame_score) : null},${Number.isFinite(Number(c.popularity_percentile)) ? Number(c.popularity_percentile) : null})`);
 }
 
 async function setCp(db, key, val) { try { await db.run(sql`INSERT OR REPLACE INTO preload_checkpoint(key,value) VALUES (${key},${String(val)})`); } catch (e) { console.error('checkpoint write failed', String(e?.message || e)); } }
@@ -90,7 +99,11 @@ export async function promoteSourceChunk(db, table, opts = {}) {
       const total = STATS.reduce((sum, k) => sum + stats[k], 0);
       const ranked = [...STATS].sort((a, b) => stats[b] - stats[a]);
       c = { ...character, ...stats, stats, total, average: +(total / 5).toFixed(4), best_stat: ranked[0], flaw_stat: ranked[4],
-        evaluation_status: 'seed', frozen: 1, nsfw_source: 0 };
+        evaluation_status: 'seed', frozen: 1, nsfw_source: 0,
+        fame_score: fameScore(row, animePopularity),
+        popularity_percentile: row.popularity_percentile ?? character.popularity_percentile ?? null,
+        rarity_score: Number.isFinite(Number(character.rarity_score)) ? Number(character.rarity_score) : null,
+        anime_popularity: animePopularity };
     }
     if (ok && c && !Number(row.nsfw_source) && isPoolEligible(c)) {
       try { await upsertPlayable(db, c); promoted++; promotedRows.push({ ...c, pool_version: null }); }
@@ -102,32 +115,66 @@ export async function promoteSourceChunk(db, table, opts = {}) {
   return { ok: true, table, offset, read: rows.length, promoted, rejected, rejectedReasons, nextOffset: newOffset, total, done, promotedRows };
 }
 
+async function assignRarity(db, rows) {   // full-set deterministic percentile tiers; no per-chunk drift; no Math.random; no rarity.js change
+  const scored = [];
+  for (const r of rows) {
+    const animePopularity = await animePopularityFor(db, 'character_raw', r);
+    const fame = Number.isFinite(Number(r.fame_score)) ? Number(r.fame_score) : fameScore(r, animePopularity ?? r.anime_popularity ?? 0);
+    scored.push({ ...r, fame_score: fame, rarity_score: fame });
+  }
+  scored.sort((a, b) => b.fame_score - a.fame_score || stableId(a) - stableId(b) || String(a.id).localeCompare(String(b.id)));
+  const N = scored.length; const target = {};
+  target.MYTHICAL = Math.max(1, Math.floor(N * QUOTA.MYTHICAL));
+  target.LEGENDARY = Math.floor(N * QUOTA.LEGENDARY);
+  target.EPIC = Math.floor(N * QUOTA.EPIC);
+  target.RARE = Math.floor(N * QUOTA.RARE);
+  target.UNCOMMON = Math.floor(N * QUOTA.UNCOMMON);
+  const top = target.MYTHICAL + target.LEGENDARY + target.EPIC + target.RARE + target.UNCOMMON;
+  target.COMMON = Math.max(0, Math.min(N - top, Math.floor(N * QUOTA.COMMON)));
+  let cursor = 0;
+  for (const tier of ['MYTHICAL', 'LEGENDARY', 'EPIC', 'RARE', 'UNCOMMON', 'COMMON']) {
+    const n = target[tier] ?? 0; for (let i = 0; i < n && cursor < N; i++, cursor++) scored[cursor].rarity = tier;
+  }
+  return scored;                                                // exact caps; rarity.js enforceQuotas remains safety net in publishPool
+}
+
 // full chunked rebuild; bounded per invocation; re-invoke to continue. NO maxChunks=100000.
 export async function promoteAll(db, opts = {}) {
   const chunkSize = opts.chunkSize ?? 200; const maxChunks = Math.max(1, Math.min(50, +(opts.maxChunks ?? 1))); const includeRaw = opts.includeRaw ?? true;   // sane bounded per invocation
   if (!(await tableExists(db, 'playable_characters'))) return { ok: false, reason: 'no_playable_table' };
   const srcs = Array.isArray(opts.tables) ? opts.tables : await sources(db, includeRaw);
   if (opts.rebuild !== false) { try { await db.run(sql`DELETE FROM playable_characters`); } catch (e) { console.error('rebuild clear failed', String(e?.message || e)); } for (const t of srcs) await setCp(db, 'promoteAll_' + t, 0); }
-  let totalPromoted = 0, totalRejected = 0, chunks = 0; const perSource = {}; let promoted = [];
+  let totalPromoted = 0, totalRejected = 0, chunks = 0; const perSource = {}; let promoted = []; const rejectedReasons = {};
+  let overallDone = true;
   for (const table of srcs) {
-    let done = false;
-    while (!done && chunks < maxChunks) { const r = await promoteSourceChunk(db, table, { ...opts, chunkSize }); totalPromoted += r.promoted; totalRejected += r.rejected; chunks++; done = r.done; promoted = promoted.concat(r.promotedRows); perSource[table] = { done }; }
-    if (chunks >= maxChunks) { perSource[table] = { ...(perSource[table] || {}), done: false, bounded: true }; break; }
+    let sourceDone = false;
+    while (!sourceDone && chunks < maxChunks) {
+      const r = await promoteSourceChunk(db, table, { ...opts, chunkSize });
+      totalPromoted += r.promoted; totalRejected += r.rejected; chunks++; sourceDone = r.done; promoted = promoted.concat(r.promotedRows);
+      for (const [reason, n] of Object.entries(r.rejectedReasons || {})) rejectedReasons[reason] = (rejectedReasons[reason] || 0) + n;
+      perSource[table] = { done: sourceDone, read: r.read, total: r.total, rejected: r.rejected, rejectedReasons: r.rejectedReasons, nextOffset: r.nextOffset };
+    }
+    if (chunks >= maxChunks && !sourceDone) { perSource[table] = { ...(perSource[table] || {}), done: false, bounded: true }; overallDone = false; break; }
+    if (!sourceDone) overallDone = false;
   }
-  await setCp(db, 'promoteAll_status', chunks >= maxChunks ? 'bounded' : 'complete');
-  const result = { ok: true, chunks, totalPromoted, totalRejected, sources: srcs, perSource, done: chunks < maxChunks };
-  // existing publishPool path (same as poolSeed/poolPublish): only if requested + full eligible pool. Fail honest; no fabrication. 
-  if (opts.publish) {
-    // publish FULL current active table set, not only this chunk, through existing validatePool+publishPool. 
+  overallDone = srcs.every(t => perSource[t]?.done === true);   // recompute; stale false flags cannot block final publish
+  await setCp(db, 'promoteAll_status', overallDone ? 'complete' : 'bounded');
+  const result = { ok: true, chunks, totalPromoted, totalRejected, rejectedReasons, sources: srcs, perSource, done: overallDone };
+  // existing publishPool path; only after ALL bounded chunks drain; no fabrication. 
+  if (opts.publish && result.done) {
     const version = opts.version || ('promote-' + (Date.now() >>> 0));
-    let activeRows = [];
-    const active = await activeVersion(db);   // do NOT include stale unpublished/conservative rows in publish validation
+    let activeRows = []; let stagedRows = []; const active = await activeVersion(db);
     try { activeRows = await db.all(sql`SELECT * FROM playable_characters WHERE evaluation_status='seed' AND COALESCE(nsfw_source,0)=0 AND frozen=1 AND COALESCE(pool_version,'')=${active}`); } catch (e) { console.error('read active pool failed', String(e?.message || e)); }
-    const seenVectors = new Set();                            // publishPool rejects placeholder_vectors; drop duplicate vectors deterministically
-    const rows = activeRows.filter(isPoolEligible).filter(r => {
-      const key = STATS.map(k => r[k]).join(':'); if (seenVectors.has(key)) return false; seenVectors.add(key); return true;
-    });
-    result.publish = await publishPool(db, { version, rows });
+    try { stagedRows = await db.all(sql`SELECT * FROM playable_characters WHERE evaluation_status='seed' AND COALESCE(nsfw_source,0)=0 AND frozen=1 AND COALESCE(pool_version,'') IN ('','current')`); } catch (e) { console.error('read staged pool failed', String(e?.message || e)); }
+    const byId = new Map();                                      // activeRows + promoted + staged; union deduped by id
+    for (const r of activeRows) byId.set(String(r.id), r);
+    for (const r of stagedRows) byId.set(String(r.id), r);
+    for (const r of promoted) byId.set(String(r.id), { ...r, pool_version: null });
+    const eligible = [...byId.values()].filter(isPoolEligible);
+    const seenVectors = new Set();                               // existing placeholder guard; no duplicate vector padding
+    const unique = eligible.filter(r => { const key = STATS.map(k => r[k]).join(':'); if (seenVectors.has(key)) return false; seenVectors.add(key); return true; });
+    const rows = await assignRarity(db, unique);                 // full-set fame rank + exact QUOTA tiers; rarity.js unchanged
+    result.publish = await publishPool(db, { version, rows });   // all guards stay in publishPool; called ONCE on full list
   }
   return result;
 }
