@@ -29,7 +29,7 @@ export async function promoteSourceChunk(db, table, opts = {}) {
   let promoted = 0, rejected = 0; const rejectedReasons = {}; const promotedRows = [];
   for (const row of rows) {
     const { ok, character, rejected_reason } = evaluateCharacter(row, opts);
-    const c = character ? { ...character, evaluation_status: 'seed', frozen: 1, nsfw_source: 0 } : null;
+    const c = character ? { ...character, ...character.stats, evaluation_status: 'seed', frozen: 1, nsfw_source: 0 } : null;
     if (ok && c && !Number(row.nsfw_source) && isPoolEligible(c)) {
       try { await upsertPlayable(db, c); promoted++; promotedRows.push({ ...c, pool_version: null }); }
       catch (e) { rejected++; rejectedReasons.write = (rejectedReasons.write || 0) + 1; console.error('upsertPlayable failed', c.id, String(e?.message || e)); }
