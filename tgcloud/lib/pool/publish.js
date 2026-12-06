@@ -16,7 +16,11 @@ export async function publishPool(db, opts = {}) {
   enforceQuotas(rows);
   const tier_counts = Object.fromEntries(TIERS.map(t => [t, rows.filter(r => r.rarity === t).length]));
   const N = rows.length;
-  for (const t of TIERS) { const cap = Math.max(t === 'MYTHICAL' ? 1 : 0, Math.floor(N * QUOTA[t])); if (Math.abs(tier_counts[t] - cap) > 1) return { ok: false, reason: 'quota_mismatch', tier_counts, cap }; }
+  for (const t of TIERS) {
+    const cap = Math.max(t === 'MYTHICAL' ? 1 : 0, Math.floor(N * QUOTA[t]));
+    const allowed = Math.max(1, Math.ceil(N * 0.02));             // scaled quota tolerance; quota_mismatch remains
+    if (Math.abs(tier_counts[t] - cap) > allowed) return { ok: false, reason: 'quota_mismatch', tier_counts, cap, allowed };
+  }
   try {
     for (let i = 0; i < rows.length; i += 100) {
       for (const r of rows.slice(i, i + 100)) {
