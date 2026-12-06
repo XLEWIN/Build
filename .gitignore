@@ -1,4 +1,4 @@
-# deps / caches
+﻿# deps / caches
 node_modules/
 __pycache__/
 .pytest_cache/
@@ -27,3 +27,7 @@ repro*.log
 
 # legacy reference kept but not deployed
 legacy/
+
+# local scraped data artifacts
+characters.raw.json
+characters.clean.json

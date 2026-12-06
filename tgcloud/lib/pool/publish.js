@@ -22,7 +22,7 @@ export async function publishPool(db, opts = {}) {
     if (Math.abs(tier_counts[t] - cap) > allowed) return { ok: false, reason: 'quota_mismatch', tier_counts, cap, allowed };
   }
   try {
-    for (let i = 0; i < rows.length; i += 10) {                 // bounded batches; small parallelism to avoid 1-by-1 round-trip timeout (full upsert)
+    for (let i = 0; i < rows.length; i += 50) {                 // bounded batches; parallelism to avoid 1-by-1 round-trip timeout (full upsert)
       const batch = rows.slice(i, i + 10);
       await Promise.all(batch.map(r => db.run(sql`INSERT OR REPLACE INTO playable_characters(
           id,name,name_norm,series,form,rarity,strength,speed,abilities,iq,durability,total,average,image_url,telegram_file_id,
