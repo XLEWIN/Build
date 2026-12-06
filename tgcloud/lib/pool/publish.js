@@ -22,9 +22,9 @@ export async function publishPool(db, opts = {}) {
     if (Math.abs(tier_counts[t] - cap) > allowed) return { ok: false, reason: 'quota_mismatch', tier_counts, cap, allowed };
   }
   try {
-    for (let i = 0; i < rows.length; i += 100) {
-      for (const r of rows.slice(i, i + 100)) {
-        await db.run(sql`INSERT OR REPLACE INTO playable_characters(
+    for (let i = 0; i < rows.length; i += 10) {                 // bounded batches; small parallelism to avoid 1-by-1 round-trip timeout (full upsert)
+      const batch = rows.slice(i, i + 10);
+      await Promise.all(batch.map(r => db.run(sql`INSERT OR REPLACE INTO playable_characters(
           id,name,name_norm,series,form,rarity,strength,speed,abilities,iq,durability,total,average,image_url,telegram_file_id,
           anilist_id,jikan_mal_id,kitsu_id,source_quality,original_rarity_label,evaluation_status,evaluation_version,
           nsfw_source,frozen,source_character_id,loaded_at,ruleset_version,pool_version,playable)
@@ -32,8 +32,7 @@ export async function publishPool(db, opts = {}) {
           ${r.strength},${r.speed},${r.abilities},${r.iq},${r.durability},${STATS.reduce((s, k) => s + r[k], 0)},${STATS.reduce((s, k) => s + r[k], 0) / 5},
           ${r.image_url ?? null},${r.telegram_file_id ?? null},${r.anilist_id ?? null},${r.jikan_mal_id ?? null},${r.kitsu_id ?? null},
           ${JSON.stringify(r.source_quality ?? {})},${r.original_rarity_label ?? null},${r.evaluation_status},${r.evaluation_version ?? 'ruleset-v1.0'},
-          ${r.nsfw_source ?? 0},1,${r.id},${Date.now()},${r.ruleset_version ?? 'ruleset-v1.0'},${version},1)`);
-      }
+          ${r.nsfw_source ?? 0},1,${r.id},${Date.now()},${r.ruleset_version ?? 'ruleset-v1.0'},${version},1)`)));
     }
     await db.run(sql`INSERT OR REPLACE INTO pool_meta(key,value) VALUES ('active_version',${version})`);   // ONE atomic flip
   } catch (e) { return { ok: false, reason: 'db_error', error: String(e?.message || e) }; }

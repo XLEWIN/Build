@@ -118,10 +118,17 @@ export async function promoteSourceChunk(db, table, opts = {}) {
 }
 
 export async function assignRarity(db, rows) {   // full-set deterministic percentile tiers; no per-chunk drift; no Math.random; no rarity.js change
+  const rawByAnilist = new Map();
+  const rawById = new Map();
+  try {
+    const raws = await db.all(sql`SELECT id, anilist_id, favourites, role_main, popularity_percentile FROM character_raw`);
+    for (const rr of raws) { rawById.set(String(rr.id), rr); if (rr.anilist_id != null) rawByAnilist.set(String(rr.anilist_id), rr); }
+  } catch (e) { console.error('assignRarity: bulk raw read failed', String(e?.message || e)); }
   const scored = [];
   for (const r of rows) {
-    const animePopularity = await animePopularityFor(db, 'character_raw', r);
-    const fame = Number.isFinite(Number(r.fame_score)) ? Number(r.fame_score) : fameScore(r, animePopularity ?? r.anime_popularity ?? 0);
+    const raw = rawByAnilist.get(String(r.anilist_id ?? '')) ?? rawById.get(String(r.id ?? r.rowid ?? '')) ?? r;
+    const animePopularity = Number(r.anime_popularity ?? raw.popularity_percentile ?? r.popularity_percentile ?? 0) || 0;
+    const fame = Number.isFinite(Number(r.fame_score)) ? Number(r.fame_score) : fameScore(raw, animePopularity);
     scored.push({ ...r, fame_score: fame, rarity_score: fame });
   }
   scored.sort((a, b) => b.fame_score - a.fame_score || stableId(a) - stableId(b) || String(a.id).localeCompare(String(b.id)));
